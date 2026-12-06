@@ -10,7 +10,6 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
-import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -23,7 +22,6 @@ public class MainActivity extends Activity {
     private RadioGroup friendGroup;
     private RadioGroup dirGroup;
     private RadioGroup langGroup;
-    private CheckBox voiceBox;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,7 +90,7 @@ public class MainActivity extends Activity {
         root.addView(dirGroup);
 
         TextView t4 = new TextView(this);
-        t4.setText("لغة الإرشادات:");
+        t4.setText("لغة الكلمة:");
         t4.setTextSize(20);
         root.addView(t4);
 
@@ -108,11 +106,6 @@ public class MainActivity extends Activity {
         langGroup.addView(en);
         langGroup.check(30);
         root.addView(langGroup);
-
-        voiceBox = new CheckBox(this);
-        voiceBox.setText("نطق الإرشادات بالصوت");
-        voiceBox.setChecked(true);
-        root.addView(voiceBox);
 
         Button start = new Button(this);
         start.setText("ابدأ المراقبة");
@@ -168,7 +161,6 @@ public class MainActivity extends Activity {
             i.putExtra("friend", friendGroup.getCheckedRadioButtonId() - 11);
             i.putExtra("dir", dirGroup.getCheckedRadioButtonId() == 20 ? 1 : -1);
             i.putExtra("lang", langGroup.getCheckedRadioButtonId() == 30 ? 0 : 1);
-            i.putExtra("voice", voiceBox.isChecked());
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(i);
             } else {
