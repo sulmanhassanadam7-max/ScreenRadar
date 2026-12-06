@@ -19,11 +19,13 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class RadarService extends Service {
     private static final int SCALE = 3;
@@ -34,15 +36,35 @@ public class RadarService extends Service {
     private static final int[] DC = {0, 0, 1, -1};
     private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
 
+    private static final String[][] WORD = {
+        {"مرر", "شوت", "قلب", "اجري", "امسك"},
+        {"Pass", "Shoot", "Cross", "Run", "Hold"}};
+    private static final String[][] BAN = {
+        {"مرر! للاعب المفتوح", "شوت!", "قلب! للاعب في المنطقة", "اجري بالكرة", "امسك الكرة"},
+        {"PASS to the open man", "SHOOT!", "CROSS to the man in the box",
+         "RUN with the ball", "HOLD the ball"}};
+    private static final String[] YOU = {"معك", "YOU"};
+    private static final String[] SPACE = {"مساحة", "SPACE"};
+    private static final String[] GO = {"امشي", "GO"};
+
     private MediaProjection projection;
     private ImageReader reader;
     private VirtualDisplay display;
     private WindowManager wm;
     private OverlayView overlay;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int target = 0;
     private int friendColor = -1;
     private int attackDir = 1;
+    private int lang = 0;
+    private boolean voice = true;
+    private int pendingType = 0;
+    private int stable = 0;
+    private int curType = 0;
+    private int lastSpokenType = 0;
+    private long lastSpeak = 0;
     private int w, h;
 
     private final Runnable loop = new Runnable() {
@@ -57,6 +79,18 @@ public class RadarService extends Service {
         return null;
     }
 
+    private void initTts() {
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            public void onInit(int status) {
+                if (status == TextToSpeech.SUCCESS && tts != null) {
+                    int r = tts.setLanguage(lang == 0 ? new Locale("ar") : Locale.ENGLISH);
+                    ttsReady = (r != TextToSpeech.LANG_MISSING_DATA
+                        && r != TextToSpeech.LANG_NOT_SUPPORTED);
+                }
+            }
+        });
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
@@ -66,6 +100,8 @@ public class RadarService extends Service {
         target = intent.getIntExtra("target", 0);
         friendColor = intent.getIntExtra("friend", -1);
         attackDir = intent.getIntExtra("dir", 1);
+        lang = intent.getIntExtra("lang", 0);
+        voice = intent.getBooleanExtra("voice", true);
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -115,6 +151,7 @@ public class RadarService extends Service {
         }
         wm.addView(overlay, lp);
 
+        if (voice) initTts();
         rebuildCapture();
         handler.post(loop);
         return START_NOT_STICKY;
@@ -173,7 +210,7 @@ public class RadarService extends Service {
         boolean[][] seen = new boolean[rows][cols];
         int[] stack = new int[rows * cols];
         float s = SCALE * CELL;
-        int topSkip = (int) (rows * 0.08f);
+        int topSkip = (int) (rows * 0.11f);
         for (int r0 = topSkip; r0 < rows; r0++) {
             for (int c0 = 0; c0 < cols; c0++) {
                 if (!hit[r0][c0] || seen[r0][c0]) continue;
@@ -236,6 +273,10 @@ public class RadarService extends Service {
         OverlayView.Model m = new OverlayView.Model();
         m.enemy = enemy;
         m.friend = friend;
+        m.youLabel = YOU[lang];
+        m.spaceLabel = SPACE[lang];
+        m.runLabel = GO[lang];
+        m.shootLabel = WORD[lang][1];
         if (friend.isEmpty()) return m;
 
         float W = w * SCALE;
@@ -296,7 +337,6 @@ public class RadarService extends Service {
                 bestPass = p;
             }
         }
-        if (bestPass != null) bestPass.best = true;
 
         float step = 0.16f * W;
         float bestRun = -1e9f;
@@ -315,6 +355,62 @@ public class RadarService extends Service {
                 m.run = new float[]{cx, cy, px, py};
             }
         }
+
+        float progress = attackDir > 0 ? cx / W : 1f - cx / W;
+        float nearE = nearest(ex, ey, cx, cy, 5000f);
+        boolean pressured = nearE < 0.11f * W;
+        int type;
+        if (progress > 0.74f && cy > 0.22f * H && cy < 0.78f * H) {
+            type = 2;
+            m.shoot = new float[]{cx, cy, attackDir > 0 ? W * 0.97f : W * 0.03f, H * 0.5f};
+        } else {
+            int xi = -1;
+            float xbest = -1e9f;
+            if (progress > 0.55f && (cy < 0.3f * H || cy > 0.7f * H)) {
+                for (int i = 0; i < friend.size(); i++) {
+                    if (i == ci) continue;
+                    float tx = friend.get(i).centerX();
+                    float ty = friend.get(i).centerY();
+                    float pr = attackDir > 0 ? tx / W : 1f - tx / W;
+                    if (pr < progress - 0.05f) continue;
+                    if (ty < 0.3f * H || ty > 0.7f * H) continue;
+                    float open = nearest(ex, ey, tx, ty, 600f);
+                    if (open > xbest) {
+                        xbest = open;
+                        xi = i;
+                    }
+                }
+            }
+            if (xi >= 0) {
+                type = 3;
+                OverlayView.Pass cp = new OverlayView.Pass();
+                cp.x1 = cx;
+                cp.y1 = cy;
+                cp.x2 = friend.get(xi).centerX();
+                cp.y2 = friend.get(xi).centerY();
+                cp.best = true;
+                cp.label = WORD[lang][2];
+                m.passes.clear();
+                m.passes.add(cp);
+                bestPass = null;
+            } else {
+                boolean fwd = bestPass != null && (bestPass.x2 - cx) * attackDir > 0.05f * W;
+                if (bestPass != null && (pressured || fwd)) type = 1;
+                else if (m.run != null) type = 4;
+                else if (bestPass != null) type = 1;
+                else type = 5;
+            }
+        }
+        if (bestPass != null) {
+            if (type == 1) {
+                bestPass.best = true;
+                bestPass.label = WORD[lang][0];
+            } else {
+                bestPass.best = false;
+            }
+        }
+        if (type != 4) m.run = null;
+        m.type = type;
 
         List<float[]> cands = new ArrayList<float[]>();
         for (int gx = 1; gx < 12; gx++) {
@@ -385,6 +481,30 @@ public class RadarService extends Service {
             model.enemy = enemy;
             model.friend = friend;
         }
+
+        if (model.type == pendingType) {
+            stable++;
+        } else {
+            pendingType = model.type;
+            stable = 1;
+        }
+        if (stable >= 2) curType = pendingType;
+        if (curType != 0) {
+            model.advice = BAN[lang][curType - 1];
+        } else {
+            model.advice = null;
+            lastSpokenType = 0;
+        }
+
+        long now = System.currentTimeMillis();
+        if (voice && ttsReady && tts != null && curType != 0
+                && now - lastSpeak > 1500
+                && (curType != lastSpokenType || now - lastSpeak > 5000)) {
+            lastSpeak = now;
+            lastSpokenType = curType;
+            tts.speak(WORD[lang][curType - 1], TextToSpeech.QUEUE_FLUSH, null, "radar");
+        }
+
         if (overlay != null) overlay.setModel(model);
     }
 
@@ -396,10 +516,15 @@ public class RadarService extends Service {
         } catch (Exception e) {
             // تجاهل
         }
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         reader = null;
         super.onDestroy();
     }
-    }
+                }
