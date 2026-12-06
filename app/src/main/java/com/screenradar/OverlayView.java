@@ -13,6 +13,7 @@ import java.util.List;
 public class OverlayView extends View {
 
     public static class Model {
+        // كل علامة: x, y, النوع (0 = مرر، 1 = مساحة)
         public List<float[]> marks = new ArrayList<float[]>();
         public float[] ball;
         public float[] path;
@@ -24,12 +25,15 @@ public class OverlayView extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
         int magenta = Color.rgb(255, 0, 255);
+        int yellow = Color.rgb(255, 255, 0);
         mark.setStyle(Paint.Style.FILL);
-        mark.setColor(Color.rgb(255, 255, 0));
+        mark.setColor(yellow);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(4);
         edge.setColor(Color.BLACK);
@@ -42,6 +46,19 @@ public class OverlayView extends View {
         line.setPathEffect(new DashPathEffect(new float[]{18, 14}, 0));
         head.setStyle(Paint.Style.FILL);
         head.setColor(magenta);
+
+        textFill.setStyle(Paint.Style.FILL);
+        textFill.setColor(yellow);
+        textFill.setTextSize(46);
+        textFill.setFakeBoldText(true);
+        textFill.setTextAlign(Paint.Align.CENTER);
+
+        textEdge.setStyle(Paint.Style.STROKE);
+        textEdge.setStrokeWidth(8);
+        textEdge.setColor(Color.BLACK);
+        textEdge.setTextSize(46);
+        textEdge.setFakeBoldText(true);
+        textEdge.setTextAlign(Paint.Align.CENTER);
     }
 
     public void setModel(Model m) {
@@ -79,6 +96,9 @@ public class OverlayView extends View {
             path.close();
             canvas.drawPath(path, mark);
             canvas.drawPath(path, edge);
+            String s = p[2] < 0.5f ? "مرر" : "مساحة";
+            canvas.drawText(s, p[0], p[1] - 62, textEdge);
+            canvas.drawText(s, p[0], p[1] - 62, textFill);
         }
     }
 }
