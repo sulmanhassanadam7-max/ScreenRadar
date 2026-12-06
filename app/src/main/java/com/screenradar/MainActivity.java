@@ -16,7 +16,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private RadioGroup group;
+    private RadioGroup enemyGroup;
+    private RadioGroup friendGroup;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -25,26 +26,50 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(40, 40, 40, 40);
 
-        TextView title = new TextView(this);
-        title.setText("ScreenRadar\nاختر اللون المراد مراقبته:");
-        title.setTextSize(22);
-        root.addView(title);
+        TextView t1 = new TextView(this);
+        t1.setText("ScreenRadar\nلون فريق الكمبيوتر (مربع وسهم أصفر):");
+        t1.setTextSize(20);
+        root.addView(t1);
 
-        group = new RadioGroup(this);
+        enemyGroup = new RadioGroup(this);
         String[] names = {"أحمر", "أخضر", "أزرق"};
         for (int i = 0; i < names.length; i++) {
             RadioButton rb = new RadioButton(this);
             rb.setText(names[i]);
             rb.setId(i + 1);
-            group.addView(rb);
+            enemyGroup.addView(rb);
         }
-        group.check(1);
-        root.addView(group);
+        enemyGroup.check(1);
+        root.addView(enemyGroup);
+
+        TextView t2 = new TextView(this);
+        t2.setText("لون فريقك (مربع سماوي):");
+        t2.setTextSize(20);
+        root.addView(t2);
+
+        friendGroup = new RadioGroup(this);
+        String[] fnames = {"بدون", "أحمر", "أخضر", "أزرق"};
+        for (int i = 0; i < fnames.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(fnames[i]);
+            rb.setId(10 + i);
+            friendGroup.addView(rb);
+        }
+        friendGroup.check(10);
+        root.addView(friendGroup);
 
         Button start = new Button(this);
         start.setText("ابدأ المراقبة");
         start.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
+                int enemy = enemyGroup.getCheckedRadioButtonId() - 1;
+                int friend = friendGroup.getCheckedRadioButtonId() - 11;
+                if (friend == enemy) {
+                    Toast.makeText(MainActivity.this,
+                        "لون فريقك لازم يختلف عن لون الكمبيوتر",
+                        Toast.LENGTH_LONG).show();
+                    return;
+                }
                 if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(MainActivity.this)) {
                     Toast.makeText(MainActivity.this,
                         "فعّل إذن العرض فوق التطبيقات ثم ارجع واضغط ابدأ",
@@ -82,7 +107,8 @@ public class MainActivity extends Activity {
             Intent i = new Intent(this, RadarService.class);
             i.putExtra("code", resultCode);
             i.putExtra("data", data);
-            i.putExtra("target", group.getCheckedRadioButtonId() - 1);
+            i.putExtra("target", enemyGroup.getCheckedRadioButtonId() - 1);
+            i.putExtra("friend", friendGroup.getCheckedRadioButtonId() - 11);
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(i);
             } else {
