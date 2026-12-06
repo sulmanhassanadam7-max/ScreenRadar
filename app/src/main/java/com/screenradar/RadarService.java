@@ -44,6 +44,7 @@ public class RadarService extends Service {
     private OverlayView overlay;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int target = 0;
+    private int friendColor = -1;
     private long lastAlert = 0;
     private int w, h;
 
@@ -66,6 +67,7 @@ public class RadarService extends Service {
             return START_NOT_STICKY;
         }
         target = intent.getIntExtra("target", 0);
+        friendColor = intent.getIntExtra("friend", -1);
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -143,13 +145,65 @@ public class RadarService extends Service {
         if (old != null) old.close();
     }
 
-    private boolean isHit(ByteBuffer buf, int o) {
+    private boolean isHit(ByteBuffer buf, int o, int color) {
         int r = buf.get(o) & 0xff;
         int g = buf.get(o + 1) & 0xff;
         int b = buf.get(o + 2) & 0xff;
-        if (target == 0) return r > 200 && g < 60 && b < 60;
-        if (target == 1) return g > 200 && r < 60 && b < 60;
+        if (color == 0) return r > 200 && g < 60 && b < 60;
+        if (color == 1) return g > 200 && r < 60 && b < 60;
         return b > 200 && r < 60 && g < 60;
+    }
+
+    private List<RectF> findBlobs(ByteBuffer buf, int rowStride, int pixelStride, int color) {
+        List<RectF> found = new ArrayList<RectF>();
+        int cols = w / CELL;
+        int rows = h / CELL;
+        boolean[][] hit = new boolean[rows][cols];
+        for (int row = 0; row < rows; row++) {
+            for (int col = 0; col < cols; col++) {
+                int c = 0;
+                for (int k = 0; k < 4; k++) {
+                    int px = col * CELL + OFF[k][0];
+                    int py = row * CELL + OFF[k][1];
+                    if (isHit(buf, py * rowStride + px * pixelStride, color)) c++;
+                }
+                hit[row][col] = c >= 2;
+            }
+        }
+        boolean[][] seen = new boolean[rows][cols];
+        int[] stack = new int[rows * cols];
+        float s = SCALE * CELL;
+        for (int r0 = 0; r0 < rows; r0++) {
+            for (int c0 = 0; c0 < cols; c0++) {
+                if (!hit[r0][c0] || seen[r0][c0]) continue;
+                int sp = 0;
+                stack[sp++] = r0 * cols + c0;
+                seen[r0][c0] = true;
+                int minR = r0, maxR = r0, minC = c0, maxC = c0, count = 0;
+                while (sp > 0) {
+                    int v = stack[--sp];
+                    int rr = v / cols;
+                    int cc = v % cols;
+                    count++;
+                    if (rr < minR) minR = rr;
+                    if (rr > maxR) maxR = rr;
+                    if (cc < minC) minC = cc;
+                    if (cc > maxC) maxC = cc;
+                    for (int d = 0; d < 4; d++) {
+                        int nr = rr + DR[d];
+                        int nc = cc + DC[d];
+                        if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
+                        if (!hit[nr][nc] || seen[nr][nc]) continue;
+                        seen[nr][nc] = true;
+                        stack[sp++] = nr * cols + nc;
+                    }
+                }
+                if (count >= MIN_CELLS && found.size() < 12) {
+                    found.add(new RectF(minC * s, minR * s, (maxC + 1) * s, (maxR + 1) * s));
+                }
+            }
+        }
+        return found;
     }
 
     private void check() {
@@ -157,67 +211,25 @@ public class RadarService extends Service {
         if (reader == null) return;
         Image img = reader.acquireLatestImage();
         if (img == null) return;
-        List<RectF> found = new ArrayList<RectF>();
+        List<RectF> enemy = new ArrayList<RectF>();
+        List<RectF> friend = new ArrayList<RectF>();
         try {
             Image.Plane p = img.getPlanes()[0];
             ByteBuffer buf = p.getBuffer();
             int rowStride = p.getRowStride();
             int pixelStride = p.getPixelStride();
-            int cols = w / CELL;
-            int rows = h / CELL;
-            boolean[][] hit = new boolean[rows][cols];
-            for (int row = 0; row < rows; row++) {
-                for (int col = 0; col < cols; col++) {
-                    int c = 0;
-                    for (int k = 0; k < 4; k++) {
-                        int px = col * CELL + OFF[k][0];
-                        int py = row * CELL + OFF[k][1];
-                        if (isHit(buf, py * rowStride + px * pixelStride)) c++;
-                    }
-                    hit[row][col] = c >= 2;
-                }
-            }
-            boolean[][] seen = new boolean[rows][cols];
-            int[] stack = new int[rows * cols];
-            float s = SCALE * CELL;
-            for (int r0 = 0; r0 < rows; r0++) {
-                for (int c0 = 0; c0 < cols; c0++) {
-                    if (!hit[r0][c0] || seen[r0][c0]) continue;
-                    int sp = 0;
-                    stack[sp++] = r0 * cols + c0;
-                    seen[r0][c0] = true;
-                    int minR = r0, maxR = r0, minC = c0, maxC = c0, count = 0;
-                    while (sp > 0) {
-                        int v = stack[--sp];
-                        int rr = v / cols;
-                        int cc = v % cols;
-                        count++;
-                        if (rr < minR) minR = rr;
-                        if (rr > maxR) maxR = rr;
-                        if (cc < minC) minC = cc;
-                        if (cc > maxC) maxC = cc;
-                        for (int d = 0; d < 4; d++) {
-                            int nr = rr + DR[d];
-                            int nc = cc + DC[d];
-                            if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
-                            if (!hit[nr][nc] || seen[nr][nc]) continue;
-                            seen[nr][nc] = true;
-                            stack[sp++] = nr * cols + nc;
-                        }
-                    }
-                    if (count >= MIN_CELLS && found.size() < 12) {
-                        found.add(new RectF(minC * s, minR * s, (maxC + 1) * s, (maxR + 1) * s));
-                    }
-                }
+            enemy = findBlobs(buf, rowStride, pixelStride, target);
+            if (friendColor >= 0 && friendColor != target) {
+                friend = findBlobs(buf, rowStride, pixelStride, friendColor);
             }
         } catch (Exception e) {
             // تجاهل
         } finally {
             img.close();
         }
-        if (overlay != null) overlay.setBoxes(found);
+        if (overlay != null) overlay.setBoxes(enemy, friend);
         long now = System.currentTimeMillis();
-        if (!found.isEmpty() && now - lastAlert > 3000) {
+        if (!enemy.isEmpty() && now - lastAlert > 3000) {
             lastAlert = now;
             alert();
         }
@@ -244,4 +256,4 @@ public class RadarService extends Service {
         reader = null;
         super.onDestroy();
     }
-}
+            }
