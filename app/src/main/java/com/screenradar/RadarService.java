@@ -22,6 +22,7 @@ import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class RadarService extends Service {
@@ -33,11 +34,15 @@ public class RadarService extends Service {
     private static final int[] DR = {1, -1, 0, 0};
     private static final int[] DC = {0, 0, 1, -1};
     private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
+    private static final int[] COLORS = {0, 2, 3};
 
     // حساسية الحركة: لو العلامات ما بتظهر وانت بتلعب نزّل الرقم، لو بتظهر والشاشة واقفة زوّده
     private static final int MOVE_T = 4;
     private static final long SHOW_MS = 1500;
     private static final long GAP_MS = 3500;
+    // مسار الكورة: كم إطار نتنبأ قدام، وأقل حركة عشان يظهر الخط
+    private static final int PREDICT_FRAMES = 6;
+    private static final float MIN_PATH = 0.03f;
 
     private MediaProjection projection;
     private ImageReader reader;
@@ -45,8 +50,6 @@ public class RadarService extends Service {
     private WindowManager wm;
     private OverlayView overlay;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private int target = 0;
-    private int friendColor = -1;
     private int attackDir = 1;
     private int w, h;
 
@@ -57,6 +60,13 @@ public class RadarService extends Service {
     private long marksUntil = 0;
     private long nextAt = 0;
     private List<float[]> shown = new ArrayList<float[]>();
+
+    private boolean[] seenPx;
+    private int[] stk;
+    private float[] ball = null;
+    private List<float[]> hist = new ArrayList<float[]>();
+    private int miss = 0;
+    private int myColor = -1;
 
     private final Runnable loop = new Runnable() {
         public void run() {
@@ -76,8 +86,6 @@ public class RadarService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        target = intent.getIntExtra("target", 0);
-        friendColor = intent.getIntExtra("friend", -1);
         attackDir = intent.getIntExtra("dir", 1);
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
@@ -143,6 +151,10 @@ public class RadarService extends Service {
         w = nw;
         h = nh;
         prev = null;
+        ball = null;
+        hist.clear();
+        seenPx = new boolean[w * h];
+        stk = new int[w * h];
         ImageReader old = reader;
         reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
         if (display == null) {
@@ -173,6 +185,89 @@ public class RadarService extends Service {
         int g = buf.get(o + 1) & 0xff;
         int b = buf.get(o + 2) & 0xff;
         return g > 70 && g > r + 12 && g > b + 12;
+    }
+
+    // kind 0 = أبيض (الكورة)، kind 1 = سماوي (علامة اللاعب اللي بتتحكم فيه: مثلث أو دايرة)
+    private boolean pix(ByteBuffer buf, int o, int kind) {
+        int r = buf.get(o) & 0xff;
+        int g = buf.get(o + 1) & 0xff;
+        int b = buf.get(o + 2) & 0xff;
+        if (kind == 0) {
+            int mx = Math.max(r, Math.max(g, b));
+            int mn = Math.min(r, Math.min(g, b));
+            return mn > 195 && mx - mn < 40;
+        }
+        return r < 120 && g > 150 && b > 150 && Math.abs(g - b) < 60;
+    }
+
+    private boolean ringGrass(ByteBuffer buf, int rs, int ps,
+                              int minx, int miny, int maxx, int maxy, int need) {
+        int m = 3;
+        int[][] pts = {
+            {minx - m, miny - m}, {(minx + maxx) / 2, miny - m}, {maxx + m, miny - m},
+            {minx - m, (miny + maxy) / 2}, {maxx + m, (miny + maxy) / 2},
+            {minx - m, maxy + m}, {(minx + maxx) / 2, maxy + m}, {maxx + m, maxy + m}};
+        int g = 0;
+        for (int[] p : pts) {
+            if (p[0] < 0 || p[1] < 0 || p[0] >= w || p[1] >= h) continue;
+            if (isGrass(buf, p[1] * rs + p[0] * ps)) g++;
+        }
+        return g >= need;
+    }
+
+    private List<int[]> findSmall(ByteBuffer buf, int rs, int ps, int kind) {
+        List<int[]> out = new ArrayList<int[]>();
+        Arrays.fill(seenPx, false);
+        int y0 = (int) (h * 0.12f);
+        int y1 = (int) (h * 0.95f);
+        for (int y = y0; y < y1; y++) {
+            for (int x = 0; x < w; x++) {
+                int idx = y * w + x;
+                if (seenPx[idx]) continue;
+                if (!pix(buf, y * rs + x * ps, kind)) continue;
+                int sp = 0;
+                stk[sp++] = idx;
+                seenPx[idx] = true;
+                int minx = x, maxx = x, miny = y, maxy = y, cnt = 0;
+                while (sp > 0) {
+                    int v = stk[--sp];
+                    int vy = v / w;
+                    int vx = v % w;
+                    cnt++;
+                    if (vx < minx) minx = vx;
+                    if (vx > maxx) maxx = vx;
+                    if (vy < miny) miny = vy;
+                    if (vy > maxy) maxy = vy;
+                    for (int d = 0; d < 4; d++) {
+                        int ny = vy + DR[d];
+                        int nx = vx + DC[d];
+                        if (ny < y0 || ny >= y1 || nx < 0 || nx >= w) continue;
+                        int ni = ny * w + nx;
+                        if (seenPx[ni]) continue;
+                        if (!pix(buf, ny * rs + nx * ps, kind)) continue;
+                        seenPx[ni] = true;
+                        stk[sp++] = ni;
+                    }
+                }
+                int bw = maxx - minx + 1;
+                int bh = maxy - miny + 1;
+                int maxS = kind == 0 ? 10 : 24;
+                int maxC = kind == 0 ? 60 : 220;
+                if (cnt < 3 || cnt > maxC || bw > maxS || bh > maxS) continue;
+                if (kind == 0) {
+                    if (cnt * 10 < bw * bh * 5) continue;
+                    if (bw > 2 * bh || bh > 2 * bw) continue;
+                }
+                float fx = (minx + maxx) / 2f / w;
+                float fy = (miny + maxy) / 2f / h;
+                if (inUi(fx, fy)) continue;
+                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, kind == 0 ? 5 : 2)) continue;
+                if (out.size() < 30) {
+                    out.add(new int[]{(minx + maxx) / 2, (miny + maxy) / 2});
+                }
+            }
+        }
+        return out;
     }
 
     private boolean[][] computeGreen(ByteBuffer buf, int rowStride, int pixelStride) {
@@ -293,7 +388,6 @@ public class RadarService extends Service {
                 float fx = (minC + maxC + 1) / 2f / cols;
                 float fy = (minR + maxR + 1) / 2f / rows;
                 if (inUi(fx, fy)) continue;
-                // لازم يكون محاط بعشب (لاعب مش لوحة إعلانات)
                 int x0 = Math.max(0, minC - 1);
                 int x1 = Math.min(cols - 1, maxC + 1);
                 int y0 = Math.max(0, minR - 1);
@@ -312,6 +406,12 @@ public class RadarService extends Service {
             }
         }
         return found;
+    }
+
+    private static List<RectF> pick(int c, List<RectF> red, List<RectF> blue, List<RectF> white) {
+        if (c == 0) return red;
+        if (c == 2) return blue;
+        return white;
     }
 
     private static float segDist(float px, float py, float ax, float ay, float bx, float by) {
@@ -339,7 +439,7 @@ public class RadarService extends Service {
         return best;
     }
 
-    private List<float[]> analyze(List<RectF> enemy, List<RectF> friend) {
+    private List<float[]> analyze(List<RectF> enemy, List<RectF> friend, float[] ballPt) {
         List<float[]> marks = new ArrayList<float[]>();
         if (friend.isEmpty()) return marks;
 
@@ -353,12 +453,17 @@ public class RadarService extends Service {
             ey[i] = enemy.get(i).centerY();
         }
 
-        // صاحب الكورة: أقرب لاعب من فريقك لنص الشاشة
+        float refX = W / 2;
+        float refY = H / 2;
+        if (ballPt != null) {
+            refX = ballPt[0];
+            refY = ballPt[1];
+        }
         int ci = 0;
         float bestD = Float.MAX_VALUE;
         for (int i = 0; i < friend.size(); i++) {
-            float dx = friend.get(i).centerX() - W / 2;
-            float dy = friend.get(i).centerY() - H / 2;
+            float dx = friend.get(i).centerX() - refX;
+            float dy = friend.get(i).centerY() - refY;
             float d = dx * dx + dy * dy;
             if (d < bestD) {
                 bestD = d;
@@ -368,7 +473,6 @@ public class RadarService extends Service {
         float cx = friend.get(ci).centerX();
         float cy = friend.get(ci).centerY();
 
-        // أحسن زميل مفتوح
         float lane = 0.06f * W;
         float bestScore = -1e9f;
         float[] bestMate = null;
@@ -399,7 +503,6 @@ public class RadarService extends Service {
         }
         if (bestMate != null) marks.add(bestMate);
 
-        // أحسن مساحة فاضية
         float bestSpace = -1e9f;
         float[] space = null;
         for (int gx = 1; gx < 12; gx++) {
@@ -424,6 +527,23 @@ public class RadarService extends Service {
         return marks;
     }
 
+    // تنبؤ مسار الكورة من آخر مواقعها
+    private float[] predictPath() {
+        int n = hist.size();
+        if (n < 4) return null;
+        float[] a = hist.get(0);
+        float[] b = hist.get(n - 1);
+        float vx = (b[0] - a[0]) / (n - 1);
+        float vy = (b[1] - a[1]) / (n - 1);
+        float ex = vx * PREDICT_FRAMES;
+        float ey = vy * PREDICT_FRAMES;
+        float len = (float) Math.sqrt(ex * ex + ey * ey);
+        if (len < MIN_PATH * w) return null;
+        float x2 = Math.max(0, Math.min(w, b[0] + ex));
+        float y2 = Math.max(0, Math.min(h, b[1] + ey));
+        return new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE};
+    }
+
     private void check() {
         rebuildCapture();
         if (reader == null) return;
@@ -431,17 +551,85 @@ public class RadarService extends Service {
         if (img == null) return;
         List<RectF> enemy = new ArrayList<RectF>();
         List<RectF> friend = new ArrayList<RectF>();
+        float[] ballPt = null;
+        float[] pathPt = null;
         try {
             Image.Plane p = img.getPlanes()[0];
             ByteBuffer buf = p.getBuffer();
-            int rowStride = p.getRowStride();
-            int pixelStride = p.getPixelStride();
-            updateLive(sampleLuma(buf, rowStride, pixelStride));
+            int rs = p.getRowStride();
+            int ps = p.getPixelStride();
+            updateLive(sampleLuma(buf, rs, ps));
             if (live) {
-                boolean[][] green = computeGreen(buf, rowStride, pixelStride);
-                enemy = findBlobs(buf, rowStride, pixelStride, target, green);
-                if (friendColor >= 0 && friendColor != target) {
-                    friend = findBlobs(buf, rowStride, pixelStride, friendColor, green);
+                boolean[][] green = computeGreen(buf, rs, ps);
+                List<RectF> red = findBlobs(buf, rs, ps, 0, green);
+                List<RectF> blue = findBlobs(buf, rs, ps, 2, green);
+                List<RectF> white = findBlobs(buf, rs, ps, 3, green);
+
+                // لون فريقك: لون قميص اللاعب اللي تحت العلامة السماوية
+                List<int[]> tris = findSmall(buf, rs, ps, 1);
+                if (!tris.isEmpty()) {
+                    float tx = tris.get(0)[0] * SCALE;
+                    float ty = tris.get(0)[1] * SCALE;
+                    float bd = 0.15f * w * SCALE;
+                    int bc = -1;
+                    for (int c : COLORS) {
+                        for (RectF r : pick(c, red, blue, white)) {
+                            if (r.centerY() < ty) continue;
+                            float dx = r.centerX() - tx;
+                            float dy = r.centerY() - ty;
+                            float d = (float) Math.sqrt(dx * dx + dy * dy);
+                            if (d < bd) {
+                                bd = d;
+                                bc = c;
+                            }
+                        }
+                    }
+                    if (bc >= 0) myColor = bc;
+                }
+
+                // الخصم: اللون التاني الأكتر، من غير علامة
+                if (myColor >= 0) {
+                    friend = pick(myColor, red, blue, white);
+                    int ec = -1;
+                    int most = 0;
+                    for (int c : COLORS) {
+                        if (c == myColor) continue;
+                        int n = pick(c, red, blue, white).size();
+                        if (n > most) {
+                            most = n;
+                            ec = c;
+                        }
+                    }
+                    if (ec >= 0) enemy = pick(ec, red, blue, white);
+                }
+
+                // الكورة
+                List<int[]> cs = findSmall(buf, rs, ps, 0);
+                int[] chosen = null;
+                float refX = ball != null ? ball[0] : w / 2f;
+                float refY = ball != null ? ball[1] : h / 2f;
+                float lim = (ball != null ? 0.12f : 0.35f) * w;
+                float bd2 = lim;
+                for (int[] c : cs) {
+                    float dx = c[0] - refX;
+                    float dy = c[1] - refY;
+                    float d = (float) Math.sqrt(dx * dx + dy * dy);
+                    if (d < bd2) {
+                        bd2 = d;
+                        chosen = c;
+                    }
+                }
+                if (chosen != null) {
+                    ball = new float[]{chosen[0], chosen[1]};
+                    ballPt = new float[]{chosen[0] * SCALE, chosen[1] * SCALE};
+                    miss = 0;
+                    hist.add(new float[]{chosen[0], chosen[1]});
+                    if (hist.size() > 6) hist.remove(0);
+                    pathPt = predictPath();
+                } else {
+                    ball = null;
+                    miss++;
+                    if (miss > 8) hist.clear();
                 }
             }
         } catch (Exception e) {
@@ -455,10 +643,14 @@ public class RadarService extends Service {
         if (!live) {
             shown = new ArrayList<float[]>();
             marksUntil = 0;
+            ball = null;
+            hist.clear();
         } else {
+            model.ball = ballPt;
+            model.path = pathPt;
             if (now >= nextAt && now >= marksUntil) {
                 try {
-                    List<float[]> fresh = analyze(enemy, friend);
+                    List<float[]> fresh = analyze(enemy, friend, ballPt);
                     if (!fresh.isEmpty()) {
                         shown = fresh;
                         marksUntil = now + SHOW_MS;
@@ -487,4 +679,4 @@ public class RadarService extends Service {
         reader = null;
         super.onDestroy();
     }
-        }
+    }
