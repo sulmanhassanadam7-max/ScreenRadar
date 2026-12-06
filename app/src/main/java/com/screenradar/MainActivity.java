@@ -13,34 +13,38 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private RadioGroup enemyGroup;
     private RadioGroup friendGroup;
+    private RadioGroup dirGroup;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(40, 40, 40, 40);
-        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+        ScrollView sv = new ScrollView(this);
+        sv.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets ins) {
-                v.setPadding(40, 40 + ins.getSystemWindowInsetTop(),
-                    40, 40 + ins.getSystemWindowInsetBottom());
+                v.setPadding(0, ins.getSystemWindowInsetTop(),
+                    0, ins.getSystemWindowInsetBottom());
                 return ins;
             }
         });
 
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(40, 40, 40, 40);
+
         TextView t1 = new TextView(this);
-        t1.setText("ScreenRadar\nلون فريق الكمبيوتر (مربع وسهم أصفر):");
+        t1.setText("ScreenRadar\nلون فريق الكمبيوتر (مربع أصفر):");
         t1.setTextSize(20);
         root.addView(t1);
 
         enemyGroup = new RadioGroup(this);
-        String[] names = {"أحمر", "أخضر", "أزرق"};
+        String[] names = {"أحمر", "أخضر", "أزرق", "أبيض"};
         for (int i = 0; i < names.length; i++) {
             RadioButton rb = new RadioButton(this);
             rb.setText(names[i]);
@@ -51,20 +55,38 @@ public class MainActivity extends Activity {
         root.addView(enemyGroup);
 
         TextView t2 = new TextView(this);
-        t2.setText("لون فريقك (مربع سماوي):");
+        t2.setText("لون فريقك (مربع سماوي، ومنه التمريرات):");
         t2.setTextSize(20);
         root.addView(t2);
 
         friendGroup = new RadioGroup(this);
-        String[] fnames = {"بدون", "أحمر", "أخضر", "أزرق"};
+        String[] fnames = {"بدون", "أحمر", "أخضر", "أزرق", "أبيض"};
         for (int i = 0; i < fnames.length; i++) {
             RadioButton rb = new RadioButton(this);
             rb.setText(fnames[i]);
             rb.setId(10 + i);
             friendGroup.addView(rb);
         }
-        friendGroup.check(10);
+        friendGroup.check(13);
         root.addView(friendGroup);
+
+        TextView t3 = new TextView(this);
+        t3.setText("اتجاه هجوم فريقك:");
+        t3.setTextSize(20);
+        root.addView(t3);
+
+        dirGroup = new RadioGroup(this);
+        dirGroup.setOrientation(RadioGroup.HORIZONTAL);
+        RadioButton right = new RadioButton(this);
+        right.setText("يمين");
+        right.setId(20);
+        dirGroup.addView(right);
+        RadioButton left = new RadioButton(this);
+        left.setText("يسار");
+        left.setId(21);
+        dirGroup.addView(left);
+        dirGroup.check(20);
+        root.addView(dirGroup);
 
         Button start = new Button(this);
         start.setText("ابدأ المراقبة");
@@ -105,7 +127,8 @@ public class MainActivity extends Activity {
         });
         root.addView(stop);
 
-        setContentView(root);
+        sv.addView(root);
+        setContentView(sv);
     }
 
     @Override
@@ -117,6 +140,7 @@ public class MainActivity extends Activity {
             i.putExtra("data", data);
             i.putExtra("target", enemyGroup.getCheckedRadioButtonId() - 1);
             i.putExtra("friend", friendGroup.getCheckedRadioButtonId() - 11);
+            i.putExtra("dir", dirGroup.getCheckedRadioButtonId() == 20 ? 1 : -1);
             if (Build.VERSION.SDK_INT >= 26) {
                 startForegroundService(i);
             } else {
