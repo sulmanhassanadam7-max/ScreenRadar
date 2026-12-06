@@ -3,6 +3,7 @@ package com.screenradar;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.view.View;
@@ -13,19 +14,34 @@ public class OverlayView extends View {
 
     public static class Model {
         public List<float[]> marks = new ArrayList<float[]>();
+        public float[] ball;
+        public float[] path;
     }
 
     private volatile Model model;
     private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
+        int magenta = Color.rgb(255, 0, 255);
         mark.setStyle(Paint.Style.FILL);
         mark.setColor(Color.rgb(255, 255, 0));
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(4);
         edge.setColor(Color.BLACK);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(4);
+        ring.setColor(magenta);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(5);
+        line.setColor(magenta);
+        line.setPathEffect(new DashPathEffect(new float[]{18, 14}, 0));
+        head.setStyle(Paint.Style.FILL);
+        head.setColor(magenta);
     }
 
     public void setModel(Model m) {
@@ -37,6 +53,24 @@ public class OverlayView extends View {
     protected void onDraw(Canvas canvas) {
         Model m = model;
         if (m == null) return;
+        if (m.ball != null) canvas.drawCircle(m.ball[0], m.ball[1], 24, ring);
+        if (m.path != null) {
+            float x1 = m.path[0], y1 = m.path[1], x2 = m.path[2], y2 = m.path[3];
+            Path lp = new Path();
+            lp.moveTo(x1, y1);
+            lp.lineTo(x2, y2);
+            canvas.drawPath(lp, line);
+            float ang = (float) Math.atan2(y2 - y1, x2 - x1);
+            float hl = 36;
+            Path hp = new Path();
+            hp.moveTo(x2, y2);
+            hp.lineTo(x2 - hl * (float) Math.cos(ang - 0.45f),
+                      y2 - hl * (float) Math.sin(ang - 0.45f));
+            hp.lineTo(x2 - hl * (float) Math.cos(ang + 0.45f),
+                      y2 - hl * (float) Math.sin(ang + 0.45f));
+            hp.close();
+            canvas.drawPath(hp, head);
+        }
         for (float[] p : m.marks) {
             Path path = new Path();
             path.moveTo(p[0], p[1]);
