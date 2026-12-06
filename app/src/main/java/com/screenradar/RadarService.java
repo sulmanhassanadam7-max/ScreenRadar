@@ -35,18 +35,17 @@ public class RadarService extends Service {
     private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
     private static final int[] COLORS = {0, 2, 3};
 
-    // سرعة تتبع الكورة (ملي ثانية)
     private static final long LOOP_MS = 40;
-    // سرعة تحديث التمرير والمساحة والشوت (أقل رقم = أسرع)
     private static final long HEAVY_MS = 120;
-    // كم تبقى العلامة بعد آخر تحديث (عشان ما ترمش)
     private static final long HOLD_MS = 500;
-    // حساسية الحركة: لو العلامات ما بتظهر وانت بتلعب نزّل الرقم
     private static final int MOVE_T = 4;
-    // لما صاحب الكورة يعدي النسبة دي من الشاشة ناحية المرمى يظهر "شوت"
     private static final float SHOOT_FROM = 0.62f;
     private static final long PREDICT_MS = 350;
+    // كم ملي ثانية قدام نتنبأ بالمستلم
+    private static final long RECV_MS = 900;
     private static final float MIN_PATH = 0.03f;
+    // كم إطار نستحمل ضياع الكورة قبل ما نبدأ البحث من الأول
+    private static final int MISS_MAX = 12;
 
     private MediaProjection projection;
     private ImageReader reader;
@@ -264,8 +263,8 @@ public class RadarService extends Service {
                 }
                 int bw = maxx - minx + 1;
                 int bh = maxy - miny + 1;
-                int maxS = kind == 0 ? 10 : 24;
-                int maxC = kind == 0 ? 60 : 220;
+                int maxS = kind == 0 ? 14 : 24;
+                int maxC = kind == 0 ? 100 : 220;
                 if (cnt < 3 || cnt > maxC || bw > maxS || bh > maxS) continue;
                 if (kind == 0) {
                     if (cnt * 10 < bw * bh * 5) continue;
@@ -274,7 +273,7 @@ public class RadarService extends Service {
                 float fx = (minx + maxx) / 2f / w;
                 float fy = (miny + maxy) / 2f / h;
                 if (inUi(fx, fy)) continue;
-                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, kind == 0 ? 5 : 2)) continue;
+                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, kind == 0 ? 4 : 2)) continue;
                 if (out.size() < 30) {
                     out.add(new int[]{(minx + maxx) / 2, (miny + maxy) / 2});
                 }
@@ -485,7 +484,6 @@ public class RadarService extends Service {
         float cx = friend.get(ci).centerX();
         float cy = friend.get(ci).centerY();
 
-        // تمرير: أحسن زميل مفتوح
         float lane = 0.06f * W;
         float bestScore = -1e9f;
         float[] bestMate = null;
@@ -516,30 +514,6 @@ public class RadarService extends Service {
         }
         if (bestMate != null) marks.add(bestMate);
 
-        // مساحة فاضية
-        float bestSpace = -1e9f;
-        float[] space = null;
-        for (int gx = 1; gx < 12; gx++) {
-            for (int gy = 1; gy < 6; gy++) {
-                float px = W * gx / 12f;
-                float py = H * (0.15f + 0.7f * gy / 6f);
-                if (inUi(px / W, py / H)) continue;
-                float dxc = px - cx;
-                float dyc = py - cy;
-                float dc = (float) Math.sqrt(dxc * dxc + dyc * dyc);
-                if (dc < 0.1f * W || dc > 0.4f * W) continue;
-                float clear = nearest(ex, ey, px, py, 500f);
-                if (clear < 0.1f * W) continue;
-                float score = clear + 0.35f * dxc * attackDir;
-                if (score > bestSpace) {
-                    bestSpace = score;
-                    space = new float[]{px, py, 1};
-                }
-            }
-        }
-        if (space != null) marks.add(space);
-
-        // شوت: لو صاحب الكورة قريب من ناحية المرمى
         float progress = attackDir > 0 ? cx / W : 1f - cx / W;
         if (progress > SHOOT_FROM && cy > 0.2f * H && cy < 0.85f * H) {
             float gx = attackDir > 0 ? W * 0.93f : W * 0.07f;
@@ -572,29 +546,70 @@ public class RadarService extends Service {
         return new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE};
     }
 
+    // المستلم المتوقع: أقرب لاعب (من فريقك أو الخصم) لمسار الكورة
+    private float[] receiver() {
+        float[] v = velocity();
+        if (v == null || ball == null) return null;
+        float ex = v[0] * RECV_MS;
+        float ey = v[1] * RECV_MS;
+        float len = (float) Math.sqrt(ex * ex + ey * ey);
+        if (len < MIN_PATH * w) return null;
+        float bx = ball[0] * SCALE;
+        float by = ball[1] * SCALE;
+        float x2 = bx + ex * SCALE;
+        float y2 = by + ey * SCALE;
+        float W = w * SCALE;
+        float lane = 0.07f * W;
+        float carrier = 0.05f * W;
+        float best = lane;
+        float[] res = null;
+        for (int t = 0; t < 2; t++) {
+            List<RectF> list = t == 0 ? friendCache : enemyCache;
+            for (RectF r : list) {
+                float px = r.centerX();
+                float py = r.centerY();
+                float dball = (float) Math.sqrt((px - bx) * (px - bx) + (py - by) * (py - by));
+                if (dball < carrier) continue;
+                float d = segDist(px, py, bx, by, x2, y2);
+                if (d < best) {
+                    best = d;
+                    res = new float[]{px, r.top - 8, t};
+                }
+            }
+        }
+        return res;
+    }
+
     private void trackBall(ByteBuffer buf, int rs, int ps, long now) {
         List<int[]> cs;
         float cxp;
         float cyp;
         float lim;
-        if (ball != null && miss < 6) {
+        boolean local = ball != null && miss < MISS_MAX;
+        if (local) {
             cxp = ball[0];
             cyp = ball[1];
+            float spd = 0;
             float[] v = velocity();
             if (v != null) {
                 float[] last = hist.get(hist.size() - 1);
                 float dt = now - last[2];
                 cxp = last[0] + v[0] * dt;
                 cyp = last[1] + v[1] * dt;
+                spd = (float) Math.sqrt(v[0] * v[0] + v[1] * v[1]) * LOOP_MS;
             }
-            lim = 0.10f * w;
+            cxp = Math.max(0, Math.min(w, cxp));
+            cyp = Math.max(0, Math.min(h, cyp));
+            // كل ما الكورة أسرع (أو ضاعت)، النافذة أكبر
+            lim = 0.08f * w + spd * 3f + miss * 0.01f * w;
+            if (lim > 0.35f * w) lim = 0.35f * w;
             int r = (int) lim;
             cs = findSmall(buf, rs, ps, 0, (int) cxp - r, (int) cxp + r,
                 (int) cyp - r, (int) cyp + r);
         } else {
             cxp = w / 2f;
             cyp = h / 2f;
-            lim = 0.40f * w;
+            lim = 0.45f * w;
             cs = findSmall(buf, rs, ps, 0, 0, w, 0, h);
         }
         int[] chosen = null;
@@ -613,12 +628,18 @@ public class RadarService extends Service {
             miss = 0;
             hist.add(new float[]{chosen[0], chosen[1], now});
             if (hist.size() > 5) hist.remove(0);
-        } else {
+        } else if (local) {
+            // ضاعت لحظة: نكمل الدايرة في المكان المتوقع
             miss++;
-            if (miss > 6) {
-                ball = null;
-                hist.clear();
-            }
+            ball = new float[]{cxp, cyp};
+        } else {
+            ball = null;
+            hist.clear();
+        }
+        if (miss >= MISS_MAX) {
+            ball = null;
+            hist.clear();
+            miss = 0;
         }
     }
 
@@ -673,6 +694,7 @@ public class RadarService extends Service {
         long now = System.currentTimeMillis();
         float[] ballPt = null;
         float[] pathPt = null;
+        float[] recvPt = null;
         boolean heavy = false;
         try {
             Image.Plane p = img.getPlanes()[0];
@@ -688,6 +710,7 @@ public class RadarService extends Service {
                 if (ball != null) {
                     ballPt = new float[]{ball[0] * SCALE, ball[1] * SCALE};
                     pathPt = predictPath();
+                    recvPt = receiver();
                 }
                 if (now >= heavyAt) {
                     heavyAt = now + HEAVY_MS;
@@ -710,6 +733,7 @@ public class RadarService extends Service {
         } else {
             model.ball = ballPt;
             model.path = pathPt;
+            model.recv = recvPt;
             if (heavy && !friendCache.isEmpty()) {
                 try {
                     List<float[]> fresh = analyze(enemyCache, friendCache, ballPt);
