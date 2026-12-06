@@ -39,13 +39,14 @@ public class RadarService extends Service {
     private static final long HEAVY_MS = 120;
     private static final long HOLD_MS = 500;
     private static final int MOVE_T = 4;
-    private static final float SHOOT_FROM = 0.62f;
     private static final long PREDICT_MS = 350;
-    // كم ملي ثانية قدام نتنبأ بالمستلم
     private static final long RECV_MS = 900;
     private static final float MIN_PATH = 0.03f;
-    // كم إطار نستحمل ضياع الكورة قبل ما نبدأ البحث من الأول
     private static final int MISS_MAX = 12;
+    // الشوت: أقل سرعة للكورة (بكسل لكل ملي ثانية كنسبة من عرض الشاشة) عشان نعتبرها شوت
+    // لو الشوتات ما بتظهر نزّل الرقم، لو التمريرات بتطلع شوت زوّده
+    private static final float SHOT_SPEED = 0.0010f;
+    private static final long SHOT_MS = 1200;
 
     private MediaProjection projection;
     private ImageReader reader;
@@ -73,6 +74,8 @@ public class RadarService extends Service {
     private int myColor = -1;
     private List<RectF> enemyCache = new ArrayList<RectF>();
     private List<RectF> friendCache = new ArrayList<RectF>();
+    private float[] shotPt = null;
+    private long shotUntil = 0;
 
     private final Runnable loop = new Runnable() {
         public void run() {
@@ -450,6 +453,7 @@ public class RadarService extends Service {
         return best;
     }
 
+    // علامة التمرير: أحسن زميل مفتوح
     private List<float[]> analyze(List<RectF> enemy, List<RectF> friend, float[] ballPt) {
         List<float[]> marks = new ArrayList<float[]>();
         if (friend.isEmpty()) return marks;
@@ -513,13 +517,6 @@ public class RadarService extends Service {
             }
         }
         if (bestMate != null) marks.add(bestMate);
-
-        float progress = attackDir > 0 ? cx / W : 1f - cx / W;
-        if (progress > SHOOT_FROM && cy > 0.2f * H && cy < 0.85f * H) {
-            float gx = attackDir > 0 ? W * 0.93f : W * 0.07f;
-            float gy = H * 0.33f;
-            marks.add(new float[]{gx, gy, 2});
-        }
         return marks;
     }
 
@@ -546,7 +543,6 @@ public class RadarService extends Service {
         return new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE};
     }
 
-    // المستلم المتوقع: أقرب لاعب (من فريقك أو الخصم) لمسار الكورة
     private float[] receiver() {
         float[] v = velocity();
         if (v == null || ball == null) return null;
@@ -580,6 +576,49 @@ public class RadarService extends Service {
         return res;
     }
 
+    // شوت حقيقي: الكورة سريعة جداً، بدت من قرب لاعب، وبتتجه ناحية مرمى
+    // لاعبك: ناحية مرمى الخصم. لاعب الخصم: ناحية مرماك.
+    private void detectShot(long now) {
+        if (now < shotUntil) return;
+        if (ball == null || miss > 0 || hist.size() < 3) return;
+        float[] v = velocity();
+        if (v == null) return;
+        float spd = (float) Math.sqrt(v[0] * v[0] + v[1] * v[1]);
+        if (spd < SHOT_SPEED * w) return;
+        if (Math.abs(v[0]) < Math.abs(v[1]) * 0.5f) return;
+
+        float W = w * SCALE;
+        float[] a = hist.get(0);
+        float ax = a[0] * SCALE;
+        float ay = a[1] * SCALE;
+        float best = 0.12f * W;
+        int team = -1;
+        for (int t = 0; t < 2; t++) {
+            List<RectF> list = t == 0 ? friendCache : enemyCache;
+            for (RectF r : list) {
+                float dx = r.centerX() - ax;
+                float dy = r.centerY() - ay;
+                float d = (float) Math.sqrt(dx * dx + dy * dy);
+                if (d < best) {
+                    best = d;
+                    team = t;
+                }
+            }
+        }
+        if (team < 0) return;
+
+        boolean right = v[0] > 0;
+        boolean toTheirGoal = right == (attackDir > 0);
+        if (team == 0 && !toTheirGoal) return;
+        if (team == 1 && toTheirGoal) return;
+
+        float[] b = hist.get(hist.size() - 1);
+        float x2 = Math.max(0, Math.min(w, b[0] + v[0] * 700));
+        float y2 = Math.max(0, Math.min(h, b[1] + v[1] * 700));
+        shotPt = new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE, team};
+        shotUntil = now + SHOT_MS;
+    }
+
     private void trackBall(ByteBuffer buf, int rs, int ps, long now) {
         List<int[]> cs;
         float cxp;
@@ -600,7 +639,6 @@ public class RadarService extends Service {
             }
             cxp = Math.max(0, Math.min(w, cxp));
             cyp = Math.max(0, Math.min(h, cyp));
-            // كل ما الكورة أسرع (أو ضاعت)، النافذة أكبر
             lim = 0.08f * w + spd * 3f + miss * 0.01f * w;
             if (lim > 0.35f * w) lim = 0.35f * w;
             int r = (int) lim;
@@ -629,7 +667,6 @@ public class RadarService extends Service {
             hist.add(new float[]{chosen[0], chosen[1], now});
             if (hist.size() > 5) hist.remove(0);
         } else if (local) {
-            // ضاعت لحظة: نكمل الدايرة في المكان المتوقع
             miss++;
             ball = new float[]{cxp, cyp};
         } else {
@@ -711,6 +748,7 @@ public class RadarService extends Service {
                     ballPt = new float[]{ball[0] * SCALE, ball[1] * SCALE};
                     pathPt = predictPath();
                     recvPt = receiver();
+                    detectShot(now);
                 }
                 if (now >= heavyAt) {
                     heavyAt = now + HEAVY_MS;
@@ -728,12 +766,15 @@ public class RadarService extends Service {
         if (!live) {
             shown = new ArrayList<float[]>();
             marksUntil = 0;
+            shotPt = null;
+            shotUntil = 0;
             ball = null;
             hist.clear();
         } else {
             model.ball = ballPt;
             model.path = pathPt;
             model.recv = recvPt;
+            if (now < shotUntil) model.shot = shotPt;
             if (heavy && !friendCache.isEmpty()) {
                 try {
                     List<float[]> fresh = analyze(enemyCache, friendCache, ballPt);
@@ -764,4 +805,4 @@ public class RadarService extends Service {
         reader = null;
         super.onDestroy();
     }
-    }
+                                        }
