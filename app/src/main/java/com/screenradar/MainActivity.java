@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -25,6 +26,13 @@ public class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(40, 40, 40, 40);
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets ins) {
+                v.setPadding(40, 40 + ins.getSystemWindowInsetTop(),
+                    40, 40 + ins.getSystemWindowInsetBottom());
+                return ins;
+            }
+        });
 
         TextView t1 = new TextView(this);
         t1.setText("ScreenRadar\nلون فريق الكمبيوتر (مربع وسهم أصفر):");
