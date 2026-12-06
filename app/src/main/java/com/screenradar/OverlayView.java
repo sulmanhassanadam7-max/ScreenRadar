@@ -13,7 +13,7 @@ import java.util.List;
 public class OverlayView extends View {
 
     public static class Model {
-        // كل علامة: x, y, النوع (0 = مرر، 1 = مساحة)
+        // كل علامة: x, y, النوع (0 = مرر، 1 = مساحة، 2 = شوت)
         public List<float[]> marks = new ArrayList<float[]>();
         public float[] ball;
         public float[] path;
@@ -96,7 +96,7 @@ public class OverlayView extends View {
             path.close();
             canvas.drawPath(path, mark);
             canvas.drawPath(path, edge);
-            String s = p[2] < 0.5f ? "مرر" : "مساحة";
+            String s = p[2] < 0.5f ? "مرر" : (p[2] < 1.5f ? "مساحة" : "شوت");
             canvas.drawText(s, p[0], p[1] - 62, textEdge);
             canvas.drawText(s, p[0], p[1] - 62, textFill);
         }
