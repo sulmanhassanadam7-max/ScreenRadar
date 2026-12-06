@@ -25,8 +25,8 @@ public class OverlayView extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint textFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint textEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint space = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shoot = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
@@ -46,24 +46,29 @@ public class OverlayView extends View {
         line.setPathEffect(new DashPathEffect(new float[]{18, 14}, 0));
         head.setStyle(Paint.Style.FILL);
         head.setColor(magenta);
-
-        textFill.setStyle(Paint.Style.FILL);
-        textFill.setColor(yellow);
-        textFill.setTextSize(46);
-        textFill.setFakeBoldText(true);
-        textFill.setTextAlign(Paint.Align.CENTER);
-
-        textEdge.setStyle(Paint.Style.STROKE);
-        textEdge.setStrokeWidth(8);
-        textEdge.setColor(Color.BLACK);
-        textEdge.setTextSize(46);
-        textEdge.setFakeBoldText(true);
-        textEdge.setTextAlign(Paint.Align.CENTER);
+        space.setStyle(Paint.Style.STROKE);
+        space.setStrokeWidth(6);
+        space.setColor(magenta);
+        shoot.setStyle(Paint.Style.FILL_AND_STROKE);
+        shoot.setStrokeWidth(12);
+        shoot.setColor(yellow);
     }
 
     public void setModel(Model m) {
         model = m;
         postInvalidate();
+    }
+
+    private void arrowHead(Canvas c, float x1, float y1, float x2, float y2, float hl, Paint p) {
+        float ang = (float) Math.atan2(y2 - y1, x2 - x1);
+        Path hp = new Path();
+        hp.moveTo(x2, y2);
+        hp.lineTo(x2 - hl * (float) Math.cos(ang - 0.45f),
+                  y2 - hl * (float) Math.sin(ang - 0.45f));
+        hp.lineTo(x2 - hl * (float) Math.cos(ang + 0.45f),
+                  y2 - hl * (float) Math.sin(ang + 0.45f));
+        hp.close();
+        c.drawPath(hp, p);
     }
 
     @Override
@@ -73,32 +78,32 @@ public class OverlayView extends View {
         if (m.ball != null) canvas.drawCircle(m.ball[0], m.ball[1], 24, ring);
         if (m.path != null) {
             float x1 = m.path[0], y1 = m.path[1], x2 = m.path[2], y2 = m.path[3];
-            Path lp = new Path();
-            lp.moveTo(x1, y1);
-            lp.lineTo(x2, y2);
-            canvas.drawPath(lp, line);
-            float ang = (float) Math.atan2(y2 - y1, x2 - x1);
-            float hl = 36;
-            Path hp = new Path();
-            hp.moveTo(x2, y2);
-            hp.lineTo(x2 - hl * (float) Math.cos(ang - 0.45f),
-                      y2 - hl * (float) Math.sin(ang - 0.45f));
-            hp.lineTo(x2 - hl * (float) Math.cos(ang + 0.45f),
-                      y2 - hl * (float) Math.sin(ang + 0.45f));
-            hp.close();
-            canvas.drawPath(hp, head);
+            canvas.drawLine(x1, y1, x2, y2, line);
+            arrowHead(canvas, x1, y1, x2, y2, 36, head);
         }
         for (float[] p : m.marks) {
-            Path path = new Path();
-            path.moveTo(p[0], p[1]);
-            path.lineTo(p[0] - 24, p[1] - 48);
-            path.lineTo(p[0] + 24, p[1] - 48);
-            path.close();
-            canvas.drawPath(path, mark);
-            canvas.drawPath(path, edge);
-            String s = p[2] < 0.5f ? "مرر" : (p[2] < 1.5f ? "مساحة" : "شوت");
-            canvas.drawText(s, p[0], p[1] - 62, textEdge);
-            canvas.drawText(s, p[0], p[1] - 62, textFill);
+            if (p[2] < 0.5f) {
+                Path path = new Path();
+                path.moveTo(p[0], p[1]);
+                path.lineTo(p[0] - 24, p[1] - 48);
+                path.lineTo(p[0] + 24, p[1] - 48);
+                path.close();
+                canvas.drawPath(path, mark);
+                canvas.drawPath(path, edge);
+            } else if (p[2] < 1.5f) {
+                canvas.drawCircle(p[0], p[1], 44, space);
+            } else if (m.ball != null) {
+                float dx = p[0] - m.ball[0];
+                float dy = p[1] - m.ball[1];
+                float len = (float) Math.sqrt(dx * dx + dy * dy);
+                if (len > 1) {
+                    float L = Math.min(len, 260f);
+                    float x2 = m.ball[0] + dx / len * L;
+                    float y2 = m.ball[1] + dy / len * L;
+                    canvas.drawLine(m.ball[0], m.ball[1], x2, y2, shoot);
+                    arrowHead(canvas, m.ball[0], m.ball[1], x2, y2, 60, shoot);
+                }
+            }
         }
     }
 }
