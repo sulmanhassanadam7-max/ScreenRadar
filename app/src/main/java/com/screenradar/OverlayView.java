@@ -16,6 +16,7 @@ public class OverlayView extends View {
     public static class Pass {
         public float x1, y1, x2, y2;
         public boolean best;
+        public String label;
     }
 
     public static class Model {
@@ -25,6 +26,13 @@ public class OverlayView extends View {
         public List<Pass> passes = new ArrayList<Pass>();
         public List<PointF> spaces = new ArrayList<PointF>();
         public float[] run;
+        public float[] shoot;
+        public int type = 0;
+        public String advice;
+        public String youLabel = "";
+        public String spaceLabel = "";
+        public String runLabel = "";
+        public String shootLabel = "";
     }
 
     private volatile Model model;
@@ -37,6 +45,8 @@ public class OverlayView extends View {
     private final Paint spacePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textY = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint textM = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textB = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bannerBg = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
@@ -81,6 +91,14 @@ public class OverlayView extends View {
         textM.setTextSize(38);
         textM.setFakeBoldText(true);
         textM.setTextAlign(Paint.Align.CENTER);
+
+        textB.setColor(yellow);
+        textB.setTextSize(60);
+        textB.setFakeBoldText(true);
+        textB.setTextAlign(Paint.Align.CENTER);
+
+        bannerBg.setStyle(Paint.Style.FILL);
+        bannerBg.setColor(Color.argb(210, 0, 0, 0));
     }
 
     public void setModel(Model m) {
@@ -110,7 +128,7 @@ public class OverlayView extends View {
         for (RectF r : m.enemy) canvas.drawRect(r, enemyBox);
         if (m.carrier != null) {
             canvas.drawRect(m.carrier, carrierBox);
-            canvas.drawText("معك", m.carrier.centerX(), m.carrier.top - 12, textY);
+            canvas.drawText(m.youLabel, m.carrier.centerX(), m.carrier.top - 12, textY);
         }
         for (Pass p : m.passes) {
             if (!p.best) drawArrow(canvas, p.x1, p.y1, p.x2, p.y2, thinPass);
@@ -118,16 +136,32 @@ public class OverlayView extends View {
         for (Pass p : m.passes) {
             if (p.best) {
                 drawArrow(canvas, p.x1, p.y1, p.x2, p.y2, bestPass);
-                canvas.drawText("مرّر", p.x2, p.y2 - 60, textY);
+                if (p.label != null) canvas.drawText(p.label, p.x2, p.y2 - 60, textY);
             }
+        }
+        if (m.shoot != null) {
+            drawArrow(canvas, m.shoot[0], m.shoot[1], m.shoot[2], m.shoot[3], bestPass);
+            canvas.drawText(m.shootLabel, (m.shoot[0] + m.shoot[2]) / 2f,
+                m.shoot[1] - 70, textY);
         }
         for (PointF s : m.spaces) {
             canvas.drawCircle(s.x, s.y, 44, spacePaint);
-            canvas.drawText("مساحة", s.x, s.y - 58, textM);
+            canvas.drawText(m.spaceLabel, s.x, s.y - 58, textM);
         }
         if (m.run != null) {
             drawArrow(canvas, m.run[0], m.run[1], m.run[2], m.run[3], runPaint);
-            canvas.drawText("امشي", m.run[2], m.run[3] - 50, textM);
+            canvas.drawText(m.runLabel, m.run[2], m.run[3] - 50, textM);
+        }
+        if (m.advice != null) {
+            float bh = getHeight() * 0.1f;
+            canvas.drawRect(0, 0, getWidth(), bh, bannerBg);
+            float ts = 60;
+            textB.setTextSize(ts);
+            while (textB.measureText(m.advice) > getWidth() * 0.94f && ts > 24) {
+                ts -= 2;
+                textB.setTextSize(ts);
+            }
+            canvas.drawText(m.advice, getWidth() / 2f, bh / 2f + ts / 3f, textB);
         }
     }
 }
