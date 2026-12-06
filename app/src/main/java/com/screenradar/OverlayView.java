@@ -11,28 +11,37 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class OverlayView extends View {
-    private List<RectF> boxes = new ArrayList<RectF>();
-    private final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private List<RectF> enemy = new ArrayList<RectF>();
+    private List<RectF> friend = new ArrayList<RectF>();
+    private final Paint enemyBox = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint friendBox = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arrowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
-        boxPaint.setStyle(Paint.Style.STROKE);
-        boxPaint.setStrokeWidth(6);
-        boxPaint.setColor(Color.rgb(255, 255, 0));
+        enemyBox.setStyle(Paint.Style.STROKE);
+        enemyBox.setStrokeWidth(6);
+        enemyBox.setColor(Color.rgb(255, 255, 0));
+        friendBox.setStyle(Paint.Style.STROKE);
+        friendBox.setStrokeWidth(5);
+        friendBox.setColor(Color.rgb(0, 255, 255));
         arrowPaint.setStyle(Paint.Style.FILL);
         arrowPaint.setColor(Color.rgb(255, 255, 0));
     }
 
-    public void setBoxes(List<RectF> b) {
-        boxes = b;
+    public void setBoxes(List<RectF> e, List<RectF> f) {
+        enemy = e;
+        friend = f;
         postInvalidate();
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-        for (RectF r : boxes) {
-            canvas.drawRect(r, boxPaint);
+        for (RectF r : friend) {
+            canvas.drawRect(r, friendBox);
+        }
+        for (RectF r : enemy) {
+            canvas.drawRect(r, enemyBox);
             float cx = r.centerX();
             float dir = 1;
             float y0 = r.top - 6;
