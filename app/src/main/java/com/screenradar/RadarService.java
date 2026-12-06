@@ -4,24 +4,21 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
+import android.graphics.PointF;
 import android.graphics.RectF;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
-import android.media.AudioManager;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.ToneGenerator;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.os.Vibrator;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.nio.ByteBuffer;
@@ -29,29 +26,29 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class RadarService extends Service {
-    private static final int SCALE = 2;
-    private static final int CELL = 8;
+    private static final int SCALE = 3;
+    private static final int CELL = 6;
     private static final int MIN_CELLS = 3;
+    private static final int MAX_CELLS = 400;
     private static final int[] DR = {1, -1, 0, 0};
     private static final int[] DC = {0, 0, 1, -1};
-    private static final int[][] OFF = {{2, 2}, {5, 2}, {2, 5}, {5, 5}};
+    private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
 
     private MediaProjection projection;
     private ImageReader reader;
     private VirtualDisplay display;
-    private ToneGenerator tone;
     private WindowManager wm;
     private OverlayView overlay;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int target = 0;
     private int friendColor = -1;
-    private long lastAlert = 0;
+    private int attackDir = 1;
     private int w, h;
 
     private final Runnable loop = new Runnable() {
         public void run() {
             check();
-            handler.postDelayed(this, 400);
+            handler.postDelayed(this, 150);
         }
     };
 
@@ -68,6 +65,7 @@ public class RadarService extends Service {
         }
         target = intent.getIntExtra("target", 0);
         friendColor = intent.getIntExtra("friend", -1);
+        attackDir = intent.getIntExtra("dir", 1);
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -118,7 +116,6 @@ public class RadarService extends Service {
         wm.addView(overlay, lp);
 
         rebuildCapture();
-        tone = new ToneGenerator(AudioManager.STREAM_ALARM, 100);
         handler.post(loop);
         return START_NOT_STICKY;
     }
@@ -149,9 +146,12 @@ public class RadarService extends Service {
         int r = buf.get(o) & 0xff;
         int g = buf.get(o + 1) & 0xff;
         int b = buf.get(o + 2) & 0xff;
-        if (color == 0) return r > 200 && g < 60 && b < 60;
-        if (color == 1) return g > 200 && r < 60 && b < 60;
-        return b > 200 && r < 60 && g < 60;
+        if (color == 0) return r > 140 && r * 10 > g * 18 && r * 10 > b * 18;
+        if (color == 1) return g > 110 && g * 10 > r * 15 && g * 10 > b * 15;
+        if (color == 2) return b > 110 && b * 10 > r * 15 && b * 10 > g * 15;
+        int mx = Math.max(r, Math.max(g, b));
+        int mn = Math.min(r, Math.min(g, b));
+        return mn > 190 && mx - mn < 45;
     }
 
     private List<RectF> findBlobs(ByteBuffer buf, int rowStride, int pixelStride, int color) {
@@ -173,7 +173,8 @@ public class RadarService extends Service {
         boolean[][] seen = new boolean[rows][cols];
         int[] stack = new int[rows * cols];
         float s = SCALE * CELL;
-        for (int r0 = 0; r0 < rows; r0++) {
+        int topSkip = (int) (rows * 0.08f);
+        for (int r0 = topSkip; r0 < rows; r0++) {
             for (int c0 = 0; c0 < cols; c0++) {
                 if (!hit[r0][c0] || seen[r0][c0]) continue;
                 int sp = 0;
@@ -198,12 +199,161 @@ public class RadarService extends Service {
                         stack[sp++] = nr * cols + nc;
                     }
                 }
-                if (count >= MIN_CELLS && found.size() < 12) {
+                if (count >= MIN_CELLS && count <= MAX_CELLS && found.size() < 14) {
                     found.add(new RectF(minC * s, minR * s, (maxC + 1) * s, (maxR + 1) * s));
                 }
             }
         }
         return found;
+    }
+
+    private static float segDist(float px, float py, float ax, float ay, float bx, float by) {
+        float dx = bx - ax;
+        float dy = by - ay;
+        float len2 = dx * dx + dy * dy;
+        float t = len2 == 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        float qx = ax + t * dx;
+        float qy = ay + t * dy;
+        float ex = px - qx;
+        float ey = py - qy;
+        return (float) Math.sqrt(ex * ex + ey * ey);
+    }
+
+    private static float nearest(float[] ex, float[] ey, float px, float py, float cap) {
+        float best = cap;
+        for (int i = 0; i < ex.length; i++) {
+            float dx = ex[i] - px;
+            float dy = ey[i] - py;
+            float d = (float) Math.sqrt(dx * dx + dy * dy);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    private OverlayView.Model analyze(List<RectF> enemy, List<RectF> friend) {
+        OverlayView.Model m = new OverlayView.Model();
+        m.enemy = enemy;
+        m.friend = friend;
+        if (friend.isEmpty()) return m;
+
+        float W = w * SCALE;
+        float H = h * SCALE;
+        int ne = enemy.size();
+        float[] ex = new float[ne];
+        float[] ey = new float[ne];
+        for (int i = 0; i < ne; i++) {
+            ex[i] = enemy.get(i).centerX();
+            ey[i] = enemy.get(i).centerY();
+        }
+
+        int ci = 0;
+        float bestD = Float.MAX_VALUE;
+        for (int i = 0; i < friend.size(); i++) {
+            float dx = friend.get(i).centerX() - W / 2;
+            float dy = friend.get(i).centerY() - H / 2;
+            float d = dx * dx + dy * dy;
+            if (d < bestD) {
+                bestD = d;
+                ci = i;
+            }
+        }
+        RectF car = friend.get(ci);
+        m.carrier = car;
+        float cx = car.centerX();
+        float cy = car.centerY();
+
+        float lane = 0.06f * W;
+        float bestScore = -1e9f;
+        OverlayView.Pass bestPass = null;
+        for (int i = 0; i < friend.size(); i++) {
+            if (i == ci) continue;
+            float tx = friend.get(i).centerX();
+            float ty = friend.get(i).centerY();
+            float ddx = tx - cx;
+            float ddy = ty - cy;
+            float len = (float) Math.sqrt(ddx * ddx + ddy * ddy);
+            if (len < 0.08f * W) continue;
+            boolean blocked = false;
+            for (int j = 0; j < ne; j++) {
+                if (segDist(ex[j], ey[j], cx, cy, tx, ty) < lane) {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (blocked) continue;
+            float mark = nearest(ex, ey, tx, ty, 600f);
+            float score = mark + 0.4f * ddx * attackDir;
+            OverlayView.Pass p = new OverlayView.Pass();
+            p.x1 = cx;
+            p.y1 = cy;
+            p.x2 = tx;
+            p.y2 = ty;
+            m.passes.add(p);
+            if (score > bestScore) {
+                bestScore = score;
+                bestPass = p;
+            }
+        }
+        if (bestPass != null) bestPass.best = true;
+
+        float step = 0.16f * W;
+        float bestRun = -1e9f;
+        for (int k = 0; k < 8; k++) {
+            float ang = k * (float) Math.PI / 4f;
+            float dx = (float) Math.cos(ang);
+            float dy = (float) Math.sin(ang);
+            float px = cx + dx * step;
+            float py = cy + dy * step;
+            if (px < 0.04f * W || px > 0.96f * W || py < 0.1f * H || py > 0.95f * H) continue;
+            float clear = nearest(ex, ey, px, py, 500f);
+            if (clear < 0.07f * W) continue;
+            float score = clear + 0.35f * dx * step * attackDir;
+            if (score > bestRun) {
+                bestRun = score;
+                m.run = new float[]{cx, cy, px, py};
+            }
+        }
+
+        List<float[]> cands = new ArrayList<float[]>();
+        for (int gx = 1; gx < 12; gx++) {
+            for (int gy = 1; gy < 6; gy++) {
+                float px = W * gx / 12f;
+                float py = H * (0.12f + 0.8f * gy / 6f);
+                float dxc = px - cx;
+                float dyc = py - cy;
+                float dc = (float) Math.sqrt(dxc * dxc + dyc * dyc);
+                if (dc < 0.1f * W || dc > 0.5f * W) continue;
+                float clear = nearest(ex, ey, px, py, 500f);
+                if (clear < 0.1f * W) continue;
+                float score = clear + 0.35f * dxc * attackDir;
+                cands.add(new float[]{px, py, score});
+            }
+        }
+        for (int pick = 0; pick < 3; pick++) {
+            int bi = -1;
+            float bs = -1e9f;
+            for (int i = 0; i < cands.size(); i++) {
+                float[] c = cands.get(i);
+                if (c[2] <= bs) continue;
+                boolean near = false;
+                for (PointF q : m.spaces) {
+                    float dx = q.x - c[0];
+                    float dy = q.y - c[1];
+                    if (Math.sqrt(dx * dx + dy * dy) < 0.12f * W) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (near) continue;
+                bs = c[2];
+                bi = i;
+            }
+            if (bi < 0) break;
+            m.spaces.add(new PointF(cands.get(bi)[0], cands.get(bi)[1]));
+        }
+        return m;
     }
 
     private void check() {
@@ -227,18 +377,15 @@ public class RadarService extends Service {
         } finally {
             img.close();
         }
-        if (overlay != null) overlay.setBoxes(enemy, friend);
-        long now = System.currentTimeMillis();
-        if (!enemy.isEmpty() && now - lastAlert > 3000) {
-            lastAlert = now;
-            alert();
+        OverlayView.Model model;
+        try {
+            model = analyze(enemy, friend);
+        } catch (Exception e) {
+            model = new OverlayView.Model();
+            model.enemy = enemy;
+            model.friend = friend;
         }
-    }
-
-    private void alert() {
-        Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-        if (v != null) v.vibrate(300);
-        if (tone != null) tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 200);
+        if (overlay != null) overlay.setModel(model);
     }
 
     @Override
@@ -252,8 +399,7 @@ public class RadarService extends Service {
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
-        if (tone != null) tone.release();
         reader = null;
         super.onDestroy();
     }
-            }
+    }
