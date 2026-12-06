@@ -13,12 +13,14 @@ import java.util.List;
 public class OverlayView extends View {
 
     public static class Model {
-        // كل علامة: x, y, النوع (0 = مرر، 2 = شوت)
+        // علامات التمرير: x, y, 0
         public List<float[]> marks = new ArrayList<float[]>();
         public float[] ball;
         public float[] path;
         // المستلم المتوقع: x, y, النوع (0 = لاعبك، 1 = الخصم)
         public float[] recv;
+        // الشوت: x1, y1, x2, y2, الفريق (0 = شوتك، 1 = شوت الخصم)
+        public float[] shot;
     }
 
     private volatile Model model;
@@ -28,7 +30,8 @@ public class OverlayView extends View {
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shoot = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shootMine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint shootEnemy = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
@@ -50,9 +53,12 @@ public class OverlayView extends View {
         line.setPathEffect(new DashPathEffect(new float[]{18, 14}, 0));
         head.setStyle(Paint.Style.FILL);
         head.setColor(magenta);
-        shoot.setStyle(Paint.Style.FILL_AND_STROKE);
-        shoot.setStrokeWidth(12);
-        shoot.setColor(yellow);
+        shootMine.setStyle(Paint.Style.FILL_AND_STROKE);
+        shootMine.setStrokeWidth(14);
+        shootMine.setColor(yellow);
+        shootEnemy.setStyle(Paint.Style.FILL_AND_STROKE);
+        shootEnemy.setStrokeWidth(14);
+        shootEnemy.setColor(magenta);
     }
 
     public void setModel(Model m) {
@@ -93,23 +99,15 @@ public class OverlayView extends View {
             arrowHead(canvas, x1, y1, x2, y2, 36, head);
         }
         for (float[] p : m.marks) {
-            if (p[2] < 0.5f) {
-                triangle(canvas, p[0], p[1], mark);
-            } else if (p[2] > 1.5f && m.ball != null) {
-                float dx = p[0] - m.ball[0];
-                float dy = p[1] - m.ball[1];
-                float len = (float) Math.sqrt(dx * dx + dy * dy);
-                if (len > 1) {
-                    float L = Math.min(len, 260f);
-                    float x2 = m.ball[0] + dx / len * L;
-                    float y2 = m.ball[1] + dy / len * L;
-                    canvas.drawLine(m.ball[0], m.ball[1], x2, y2, shoot);
-                    arrowHead(canvas, m.ball[0], m.ball[1], x2, y2, 60, shoot);
-                }
-            }
+            triangle(canvas, p[0], p[1], mark);
         }
         if (m.recv != null) {
             triangle(canvas, m.recv[0], m.recv[1], m.recv[2] < 0.5f ? mark : markEnemy);
+        }
+        if (m.shot != null) {
+            Paint sp = m.shot[4] < 0.5f ? shootMine : shootEnemy;
+            canvas.drawLine(m.shot[0], m.shot[1], m.shot[2], m.shot[3], sp);
+            arrowHead(canvas, m.shot[0], m.shot[1], m.shot[2], m.shot[3], 70, sp);
         }
     }
 }
