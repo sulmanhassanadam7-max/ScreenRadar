@@ -6,10 +6,8 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.graphics.PointF;
-import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -24,27 +22,19 @@ import android.os.Looper;
 import android.speech.tts.TextToSpeech;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
-import com.google.android.gms.tasks.OnFailureListener;
-import com.google.android.gms.tasks.OnSuccessListener;
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.Text;
-import com.google.mlkit.vision.text.TextRecognition;
-import com.google.mlkit.vision.text.TextRecognizer;
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 public class RadarService extends Service {
-    private static final int SCALE = 2;
-    private static final int CELL = 9;
+    private static final int SCALE = 3;
+    private static final int CELL = 6;
     private static final int MIN_CELLS = 3;
     private static final int MAX_CELLS = 400;
-    private static final int OCR_UP = 2;
     private static final int[] DR = {1, -1, 0, 0};
     private static final int[] DC = {0, 0, 1, -1};
-    private static final int[][] OFF = {{2, 2}, {6, 2}, {2, 6}, {6, 6}};
+    private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
 
     private static final String[][] WORD = {
         {"مرر", "شوت", "قلب", "اجري", "امسك"},
@@ -56,8 +46,6 @@ public class RadarService extends Service {
     private static final String[] YOU = {"معك", "YOU"};
     private static final String[] SPACE = {"مساحة", "SPACE"};
     private static final String[] GO = {"امشي", "GO"};
-    private static final String[] PAUSED = {
-        "التحكم متوقف: أزرار الهجوم غير ظاهرة", "Auto paused: attack buttons not seen"};
 
     private MediaProjection projection;
     private ImageReader reader;
@@ -65,7 +53,6 @@ public class RadarService extends Service {
     private WindowManager wm;
     private OverlayView overlay;
     private TextToSpeech tts;
-    private TextRecognizer recognizer;
     private boolean ttsReady = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private int target = 0;
@@ -73,14 +60,6 @@ public class RadarService extends Service {
     private int attackDir = 1;
     private int lang = 0;
     private boolean voice = true;
-    private boolean auto = false;
-    private float joyX = 0.14f, joyY = 0.72f;
-    private float aimX = 0, aimY = 0;
-    private long lastAct = 0;
-    private boolean ocrBusy = false;
-    private long lastOcr = 0;
-    private long ocrSeen = 0;
-    private float[] ocrPass, ocrShoot, ocrLob;
     private int pendingType = 0;
     private int stable = 0;
     private int curType = 0;
@@ -123,12 +102,6 @@ public class RadarService extends Service {
         attackDir = intent.getIntExtra("dir", 1);
         lang = intent.getIntExtra("lang", 0);
         voice = intent.getBooleanExtra("voice", true);
-        auto = intent.getBooleanExtra("auto", false);
-        float[] cfg = intent.getFloatArrayExtra("cfg");
-        if (cfg != null && cfg.length == 8) {
-            joyX = cfg[0];
-            joyY = cfg[1];
-        }
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -179,9 +152,6 @@ public class RadarService extends Service {
         wm.addView(overlay, lp);
 
         if (voice) initTts();
-        if (auto) {
-            recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        }
         rebuildCapture();
         handler.post(loop);
         return START_NOT_STICKY;
@@ -307,8 +277,6 @@ public class RadarService extends Service {
         m.spaceLabel = SPACE[lang];
         m.runLabel = GO[lang];
         m.shootLabel = WORD[lang][1];
-        aimX = 0;
-        aimY = 0;
         if (friend.isEmpty()) return m;
 
         float W = w * SCALE;
@@ -441,21 +409,6 @@ public class RadarService extends Service {
                 bestPass.best = false;
             }
         }
-
-        if (type == 1 && bestPass != null) {
-            aimX = bestPass.x2 - cx;
-            aimY = bestPass.y2 - cy;
-        } else if (type == 2) {
-            aimX = attackDir;
-            aimY = 0;
-        } else if (type == 3 && !m.passes.isEmpty()) {
-            aimX = m.passes.get(0).x2 - cx;
-            aimY = m.passes.get(0).y2 - cy;
-        } else if (type == 4 && m.run != null) {
-            aimX = m.run[2] - cx;
-            aimY = m.run[3] - cy;
-        }
-
         if (type != 4) m.run = null;
         m.type = type;
 
@@ -499,94 +452,6 @@ public class RadarService extends Service {
         return m;
     }
 
-    private void startOcr(ByteBuffer buf, int rowStride, int pixelStride) {
-        try {
-            int bw = rowStride / pixelStride;
-            Bitmap full = Bitmap.createBitmap(bw, h, Bitmap.Config.ARGB_8888);
-            buf.rewind();
-            full.copyPixelsFromBuffer(buf);
-            final int x0 = (int) (w * 0.55f);
-            int cw = w - x0;
-            Bitmap crop = Bitmap.createBitmap(full, x0, 0, cw, h);
-            full.recycle();
-            final Bitmap up = Bitmap.createScaledBitmap(crop, cw * OCR_UP, h * OCR_UP, true);
-            crop.recycle();
-            final int fw = w;
-            final int fh = h;
-            ocrBusy = true;
-            recognizer.process(InputImage.fromBitmap(up, 0))
-                .addOnSuccessListener(new OnSuccessListener<Text>() {
-                    public void onSuccess(Text t) {
-                        try {
-                            readButtons(t, x0, fw, fh);
-                        } catch (Exception e) {
-                            // تجاهل
-                        }
-                        up.recycle();
-                        ocrBusy = false;
-                    }
-                })
-                .addOnFailureListener(new OnFailureListener() {
-                    public void onFailure(Exception e) {
-                        up.recycle();
-                        ocrBusy = false;
-                    }
-                });
-        } catch (Exception e) {
-            ocrBusy = false;
-        }
-    }
-
-    private void readButtons(Text t, int x0, int fw, int fh) {
-        float[] pass = null;
-        float[] shoot = null;
-        float[] lob = null;
-        for (Text.TextBlock b : t.getTextBlocks()) {
-            String s = b.getText().toLowerCase(Locale.ROOT).replace('\n', ' ');
-            Rect r = b.getBoundingBox();
-            if (r == null) continue;
-            if (s.contains("through")) continue;
-            float fx = (x0 + r.centerX() / (float) OCR_UP) / fw;
-            float fy = (r.centerY() / (float) OCR_UP) / fh;
-            if (s.contains("shoot") || s.contains("shot")) {
-                shoot = new float[]{fx, fy};
-            } else if (s.contains("lob") || s.contains("cross") || s.contains("loft")) {
-                lob = new float[]{fx, fy};
-            } else if (s.contains("pass")) {
-                pass = new float[]{fx, fy};
-            }
-        }
-        if (pass != null || shoot != null) {
-            ocrPass = pass;
-            ocrShoot = shoot;
-            ocrLob = lob;
-            ocrSeen = System.currentTimeMillis();
-        }
-    }
-
-    private void autoAct() {
-        if (!auto || curType == 0 || curType == 5) return;
-        long now = System.currentTimeMillis();
-        if (now - ocrSeen > 1500) return;
-        AutoPlayService s = AutoPlayService.instance;
-        if (s == null) return;
-        float len = (float) Math.sqrt(aimX * aimX + aimY * aimY);
-        float dx = 0;
-        float dy = 0;
-        if (len > 1) {
-            dx = aimX / len;
-            dy = aimY / len;
-        }
-        float[] btn = null;
-        if (now - lastAct > 900) {
-            if (curType == 1) btn = ocrPass;
-            else if (curType == 2) btn = ocrShoot;
-            else if (curType == 3) btn = ocrLob;
-            if (btn != null) lastAct = now;
-        }
-        s.play(joyX, joyY, dx, dy, btn);
-    }
-
     private void check() {
         rebuildCapture();
         if (reader == null) return;
@@ -603,11 +468,6 @@ public class RadarService extends Service {
             if (friendColor >= 0 && friendColor != target) {
                 friend = findBlobs(buf, rowStride, pixelStride, friendColor);
             }
-            long t0 = System.currentTimeMillis();
-            if (auto && recognizer != null && !ocrBusy && t0 - lastOcr > 700) {
-                lastOcr = t0;
-                startOcr(buf, rowStride, pixelStride);
-            }
         } catch (Exception e) {
             // تجاهل
         } finally {
@@ -617,8 +477,6 @@ public class RadarService extends Service {
         try {
             model = analyze(enemy, friend);
         } catch (Exception e) {
-            aimX = 0;
-            aimY = 0;
             model = new OverlayView.Model();
             model.enemy = enemy;
             model.friend = friend;
@@ -639,9 +497,6 @@ public class RadarService extends Service {
         }
 
         long now = System.currentTimeMillis();
-        if (auto && now - ocrSeen > 1500) {
-            model.advice = PAUSED[lang];
-        }
         if (voice && ttsReady && tts != null && curType != 0
                 && now - lastSpeak > 1500
                 && (curType != lastSpokenType || now - lastSpeak > 5000)) {
@@ -651,11 +506,6 @@ public class RadarService extends Service {
         }
 
         if (overlay != null) overlay.setModel(model);
-        try {
-            autoAct();
-        } catch (Exception e) {
-            // تجاهل
-        }
     }
 
     @Override
@@ -671,14 +521,10 @@ public class RadarService extends Service {
             tts.shutdown();
             tts = null;
         }
-        if (recognizer != null) {
-            recognizer.close();
-            recognizer = null;
-        }
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         reader = null;
         super.onDestroy();
     }
-    }
+                    }
