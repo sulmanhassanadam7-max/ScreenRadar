@@ -13,20 +13,22 @@ import java.util.List;
 public class OverlayView extends View {
 
     public static class Model {
-        // علامات التمرير: x, y, 0
+        // علامات الزملاء: x, y, النوع (0 = تمريرة آمنة، 1 = خطر)
         public List<float[]> marks = new ArrayList<float[]>();
         public float[] ball;
         public float[] path;
-        // المستلم المتوقع: x, y, النوع (0 = لاعبك، 1 = الخصم)
+        // المستلم المتوقع: x, y, النوع (0 = لاعبك، 1 = الخصم، ما بيترسم)
         public float[] recv;
         // الشوت: x1, y1, x2, y2, الفريق (0 = شوتك، 1 = شوت الخصم)
         public float[] shot;
     }
 
     private volatile Model model;
-    private final Paint mark = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint markEnemy = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint safe = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint recvPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint danger = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint dangerEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -37,13 +39,23 @@ public class OverlayView extends View {
         super(c);
         int magenta = Color.rgb(255, 0, 255);
         int yellow = Color.rgb(255, 255, 0);
-        mark.setStyle(Paint.Style.FILL);
-        mark.setColor(yellow);
-        markEnemy.setStyle(Paint.Style.FILL);
-        markEnemy.setColor(magenta);
+        int red = Color.rgb(255, 40, 40);
+        int cyan = Color.rgb(0, 255, 255);
+        safe.setStyle(Paint.Style.FILL);
+        safe.setColor(yellow);
+        recvPaint.setStyle(Paint.Style.FILL);
+        recvPaint.setColor(cyan);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeWidth(4);
         edge.setColor(Color.BLACK);
+        danger.setStyle(Paint.Style.STROKE);
+        danger.setStrokeWidth(10);
+        danger.setStrokeCap(Paint.Cap.ROUND);
+        danger.setColor(red);
+        dangerEdge.setStyle(Paint.Style.STROKE);
+        dangerEdge.setStrokeWidth(17);
+        dangerEdge.setStrokeCap(Paint.Cap.ROUND);
+        dangerEdge.setColor(Color.BLACK);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(5);
         ring.setColor(magenta);
@@ -88,6 +100,14 @@ public class OverlayView extends View {
         c.drawPath(path, edge);
     }
 
+    private void cross(Canvas c, float x, float y) {
+        float cy = y - 30;
+        c.drawLine(x - 20, cy - 20, x + 20, cy + 20, dangerEdge);
+        c.drawLine(x - 20, cy + 20, x + 20, cy - 20, dangerEdge);
+        c.drawLine(x - 20, cy - 20, x + 20, cy + 20, danger);
+        c.drawLine(x - 20, cy + 20, x + 20, cy - 20, danger);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         Model m = model;
@@ -99,10 +119,11 @@ public class OverlayView extends View {
             arrowHead(canvas, x1, y1, x2, y2, 36, head);
         }
         for (float[] p : m.marks) {
-            triangle(canvas, p[0], p[1], mark);
+            if (p[2] < 0.5f) triangle(canvas, p[0], p[1], safe);
+            else cross(canvas, p[0], p[1]);
         }
-        if (m.recv != null) {
-            triangle(canvas, m.recv[0], m.recv[1], m.recv[2] < 0.5f ? mark : markEnemy);
+        if (m.recv != null && m.recv[2] < 0.5f) {
+            triangle(canvas, m.recv[0], m.recv[1] - 56, recvPaint);
         }
         if (m.shot != null) {
             Paint sp = m.shot[4] < 0.5f ? shootMine : shootEnemy;
