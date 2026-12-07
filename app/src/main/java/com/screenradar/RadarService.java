@@ -7,6 +7,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.PixelFormat;
+import android.graphics.PointF;
 import android.graphics.RectF;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
@@ -18,72 +19,65 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
 import android.util.DisplayMetrics;
 import android.view.WindowManager;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public class RadarService extends Service {
     private static final int SCALE = 3;
     private static final int CELL = 6;
     private static final int MIN_CELLS = 3;
-    private static final int MAX_W_CELLS = 8;
-    private static final int MAX_H_CELLS = 14;
+    private static final int MAX_CELLS = 400;
     private static final int[] DR = {1, -1, 0, 0};
     private static final int[] DC = {0, 0, 1, -1};
     private static final int[][] OFF = {{1, 1}, {4, 1}, {1, 4}, {4, 4}};
-    private static final int[] COLORS = {0, 2, 3};
 
-    private static final long LOOP_MS = 40;
-    private static final long HEAVY_MS = 120;
-    private static final long HOLD_MS = 500;
-    private static final int MOVE_T = 4;
-    private static final long PREDICT_MS = 350;
-    private static final long RECV_MS = 900;
-    private static final float MIN_PATH = 0.03f;
-    private static final int MISS_MAX = 12;
-    private static final float SHOT_SPEED = 0.0010f;
-    private static final long SHOT_MS = 1200;
-    // الأمان: عرض ممر التمريرة، وأقرب مسافة للخصم من الزميل (كنسبة من عرض الشاشة)
-    // لو X بتظهر كتير زوّد الأرقام، لو ما بتظهر وانت بتتقطع منك الكورة نزّلها
-    private static final float LANE_W = 0.05f;
-    private static final float MARK_NEAR = 0.07f;
-    private static final float MAX_PASS = 0.5f;
+    private static final String[][] WORD = {
+        {"مرر", "شوت", "قلب", "اجري", "امسك"},
+        {"Pass", "Shoot", "Cross", "Run", "Hold"}};
+    private static final String[][] BAN = {
+        {"مرر! للاعب المفتوح", "شوت!", "قلب! للاعب في المنطقة", "اجري بالكرة", "امسك الكرة"},
+        {"PASS to the open man", "SHOOT!", "CROSS to the man in the box",
+         "RUN with the ball", "HOLD the ball"}};
+    private static final String[] YOU = {"معك", "YOU"};
+    private static final String[] SPACE = {"مساحة", "SPACE"};
+    private static final String[] GO = {"امشي", "GO"};
 
     private MediaProjection projection;
     private ImageReader reader;
     private VirtualDisplay display;
     private WindowManager wm;
     private OverlayView overlay;
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private int target = 0;
+    private int friendColor = -1;
     private int attackDir = 1;
+    private int lang = 0;
+    private boolean voice = true;
+    private boolean auto = false;
+    private float joyX = 0.14f, joyY = 0.72f;
+    private float[] btnPass = {0.80f, 0.78f};
+    private float[] btnShoot = {0.90f, 0.60f};
+    private float[] btnLob = {0.70f, 0.58f};
+    private float aimX = 0, aimY = 0;
+    private long lastAct = 0;
+    private int pendingType = 0;
+    private int stable = 0;
+    private int curType = 0;
+    private int lastSpokenType = 0;
+    private long lastSpeak = 0;
     private int w, h;
-
-    private int[] prev = null;
-    private int moveCount = 0;
-    private int stillCount = 0;
-    private boolean live = false;
-    private long lastLiveAt = 0;
-    private long heavyAt = 0;
-    private long marksUntil = 0;
-    private List<float[]> shown = new ArrayList<float[]>();
-
-    private boolean[] seenPx;
-    private int[] stk;
-    private float[] ball = null;
-    private List<float[]> hist = new ArrayList<float[]>();
-    private int miss = 0;
-    private int myColor = 2;
-    private List<RectF> enemyCache = new ArrayList<RectF>();
-    private List<RectF> friendCache = new ArrayList<RectF>();
-    private float[] shotPt = null;
-    private long shotUntil = 0;
 
     private final Runnable loop = new Runnable() {
         public void run() {
             check();
-            handler.postDelayed(this, LOOP_MS);
+            handler.postDelayed(this, 150);
         }
     };
 
@@ -92,14 +86,38 @@ public class RadarService extends Service {
         return null;
     }
 
+    private void initTts() {
+        tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
+            public void onInit(int status) {
+                if (status == TextToSpeech.SUCCESS && tts != null) {
+                    int r = tts.setLanguage(lang == 0 ? new Locale("ar") : Locale.ENGLISH);
+                    ttsReady = (r != TextToSpeech.LANG_MISSING_DATA
+                        && r != TextToSpeech.LANG_NOT_SUPPORTED);
+                }
+            }
+        });
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null) {
             stopSelf();
             return START_NOT_STICKY;
         }
+        target = intent.getIntExtra("target", 0);
+        friendColor = intent.getIntExtra("friend", -1);
         attackDir = intent.getIntExtra("dir", 1);
-        myColor = intent.getIntExtra("friend", 2);
+        lang = intent.getIntExtra("lang", 0);
+        voice = intent.getBooleanExtra("voice", true);
+        auto = intent.getBooleanExtra("auto", false);
+        float[] cfg = intent.getFloatArrayExtra("cfg");
+        if (cfg != null && cfg.length == 8) {
+            joyX = cfg[0];
+            joyY = cfg[1];
+            btnPass = new float[]{cfg[2], cfg[3]};
+            btnShoot = new float[]{cfg[4], cfg[5]};
+            btnLob = new float[]{cfg[6], cfg[7]};
+        }
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -149,6 +167,7 @@ public class RadarService extends Service {
         }
         wm.addView(overlay, lp);
 
+        if (voice) initTts();
         rebuildCapture();
         handler.post(loop);
         return START_NOT_STICKY;
@@ -163,11 +182,6 @@ public class RadarService extends Service {
         if (reader != null && nw == w && nh == h) return;
         w = nw;
         h = nh;
-        prev = null;
-        ball = null;
-        hist.clear();
-        seenPx = new boolean[w * h];
-        stk = new int[w * h];
         ImageReader old = reader;
         reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
         if (display == null) {
@@ -193,162 +207,7 @@ public class RadarService extends Service {
         return mn > 190 && mx - mn < 45;
     }
 
-    private boolean isGrass(ByteBuffer buf, int o) {
-        int r = buf.get(o) & 0xff;
-        int g = buf.get(o + 1) & 0xff;
-        int b = buf.get(o + 2) & 0xff;
-        return g > 70 && g > r + 12 && g > b + 12;
-    }
-
-    private boolean pix(ByteBuffer buf, int o) {
-        int r = buf.get(o) & 0xff;
-        int g = buf.get(o + 1) & 0xff;
-        int b = buf.get(o + 2) & 0xff;
-        int mx = Math.max(r, Math.max(g, b));
-        int mn = Math.min(r, Math.min(g, b));
-        return mn > 195 && mx - mn < 40;
-    }
-
-    private boolean ringGrass(ByteBuffer buf, int rs, int ps,
-                              int minx, int miny, int maxx, int maxy, int need) {
-        int m = 3;
-        int[][] pts = {
-            {minx - m, miny - m}, {(minx + maxx) / 2, miny - m}, {maxx + m, miny - m},
-            {minx - m, (miny + maxy) / 2}, {maxx + m, (miny + maxy) / 2},
-            {minx - m, maxy + m}, {(minx + maxx) / 2, maxy + m}, {maxx + m, maxy + m}};
-        int g = 0;
-        for (int[] p : pts) {
-            if (p[0] < 0 || p[1] < 0 || p[0] >= w || p[1] >= h) continue;
-            if (isGrass(buf, p[1] * rs + p[0] * ps)) g++;
-        }
-        return g >= need;
-    }
-
-    private List<int[]> findBall(ByteBuffer buf, int rs, int ps,
-                                 int wx0, int wx1, int wy0, int wy1) {
-        List<int[]> out = new ArrayList<int[]>();
-        int x0 = Math.max(0, wx0);
-        int x1 = Math.min(w, wx1);
-        int y0 = Math.max((int) (h * 0.12f), wy0);
-        int y1 = Math.min((int) (h * 0.95f), wy1);
-        if (x0 >= x1 || y0 >= y1) return out;
-        for (int y = y0; y < y1; y++) {
-            for (int x = x0; x < x1; x++) seenPx[y * w + x] = false;
-        }
-        for (int y = y0; y < y1; y++) {
-            for (int x = x0; x < x1; x++) {
-                int idx = y * w + x;
-                if (seenPx[idx]) continue;
-                if (!pix(buf, y * rs + x * ps)) continue;
-                int sp = 0;
-                stk[sp++] = idx;
-                seenPx[idx] = true;
-                int minx = x, maxx = x, miny = y, maxy = y, cnt = 0;
-                while (sp > 0) {
-                    int v = stk[--sp];
-                    int vy = v / w;
-                    int vx = v % w;
-                    cnt++;
-                    if (vx < minx) minx = vx;
-                    if (vx > maxx) maxx = vx;
-                    if (vy < miny) miny = vy;
-                    if (vy > maxy) maxy = vy;
-                    for (int d = 0; d < 4; d++) {
-                        int ny = vy + DR[d];
-                        int nx = vx + DC[d];
-                        if (ny < y0 || ny >= y1 || nx < x0 || nx >= x1) continue;
-                        int ni = ny * w + nx;
-                        if (seenPx[ni]) continue;
-                        if (!pix(buf, ny * rs + nx * ps)) continue;
-                        seenPx[ni] = true;
-                        stk[sp++] = ni;
-                    }
-                }
-                int bw = maxx - minx + 1;
-                int bh = maxy - miny + 1;
-                if (cnt < 3 || cnt > 100 || bw > 14 || bh > 14) continue;
-                if (cnt * 10 < bw * bh * 5) continue;
-                if (bw > 2 * bh || bh > 2 * bw) continue;
-                float fx = (minx + maxx) / 2f / w;
-                float fy = (miny + maxy) / 2f / h;
-                if (inUi(fx, fy)) continue;
-                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, 4)) continue;
-                if (out.size() < 30) {
-                    out.add(new int[]{(minx + maxx) / 2, (miny + maxy) / 2});
-                }
-            }
-        }
-        return out;
-    }
-
-    private boolean[][] computeGreen(ByteBuffer buf, int rowStride, int pixelStride) {
-        int cols = w / CELL;
-        int rows = h / CELL;
-        boolean[][] green = new boolean[rows][cols];
-        for (int row = 0; row < rows; row++) {
-            for (int col = 0; col < cols; col++) {
-                int c = 0;
-                for (int k = 0; k < 4; k++) {
-                    int px = col * CELL + OFF[k][0];
-                    int py = row * CELL + OFF[k][1];
-                    if (isGrass(buf, py * rowStride + px * pixelStride)) c++;
-                }
-                green[row][col] = c >= 2;
-            }
-        }
-        return green;
-    }
-
-    private int[] sampleLuma(ByteBuffer buf, int rowStride, int pixelStride) {
-        int gx = 16;
-        int gy = 8;
-        int[] out = new int[gx * gy];
-        for (int j = 0; j < gy; j++) {
-            for (int i = 0; i < gx; i++) {
-                int px = (int) (w * (0.15f + 0.7f * (i + 0.5f) / gx));
-                int py = (int) (h * (0.2f + 0.55f * (j + 0.5f) / gy));
-                int o = py * rowStride + px * pixelStride;
-                int r = buf.get(o) & 0xff;
-                int g = buf.get(o + 1) & 0xff;
-                int b = buf.get(o + 2) & 0xff;
-                out[j * gx + i] = (r + g + b) / 3;
-            }
-        }
-        return out;
-    }
-
-    private void updateLive(int[] cur) {
-        if (prev != null && prev.length == cur.length) {
-            int sum = 0;
-            for (int i = 0; i < cur.length; i++) sum += Math.abs(cur[i] - prev[i]);
-            int avg = sum / cur.length;
-            if (avg > MOVE_T) {
-                moveCount++;
-                stillCount = 0;
-                if (moveCount >= 6) live = true;
-            } else {
-                stillCount++;
-                if (moveCount > 0) moveCount--;
-                if (stillCount >= 25) {
-                    live = false;
-                    moveCount = 0;
-                }
-            }
-        }
-        prev = cur;
-    }
-
-    private static boolean inUi(float fx, float fy) {
-        if (fy < 0.12f) return true;
-        if (fx < 0.22f && fy > 0.6f) return true;
-        if (fx > 0.70f && fy > 0.42f) return true;
-        if (fx > 0.38f && fx < 0.62f && fy > 0.78f) return true;
-        return false;
-    }
-
-    // لاعبين بس: شكل واقف ومليان بحجم لاعب. الخطوط الرفيعة والطويلة بتترفض.
-    private List<RectF> findBlobs(ByteBuffer buf, int rowStride, int pixelStride,
-                                  int color, boolean[][] green) {
+    private List<RectF> findBlobs(ByteBuffer buf, int rowStride, int pixelStride, int color) {
         List<RectF> found = new ArrayList<RectF>();
         int cols = w / CELL;
         int rows = h / CELL;
@@ -367,7 +226,8 @@ public class RadarService extends Service {
         boolean[][] seen = new boolean[rows][cols];
         int[] stack = new int[rows * cols];
         float s = SCALE * CELL;
-        for (int r0 = 0; r0 < rows; r0++) {
+        int topSkip = (int) (rows * 0.11f);
+        for (int r0 = topSkip; r0 < rows; r0++) {
             for (int c0 = 0; c0 < cols; c0++) {
                 if (!hit[r0][c0] || seen[r0][c0]) continue;
                 int sp = 0;
@@ -392,40 +252,12 @@ public class RadarService extends Service {
                         stack[sp++] = nr * cols + nc;
                     }
                 }
-                int bw = maxC - minC + 1;
-                int bh = maxR - minR + 1;
-                if (count < MIN_CELLS || bw > MAX_W_CELLS || bh > MAX_H_CELLS) continue;
-                // شكل اللاعب: مش أعرض من ضعف طوله، ومليان (مش خط)
-                if (bw > bh * 2) continue;
-                if (count * 100 < bw * bh * 40) continue;
-                if (found.size() >= 14) continue;
-                float fx = (minC + maxC + 1) / 2f / cols;
-                float fy = (minR + maxR + 1) / 2f / rows;
-                if (inUi(fx, fy)) continue;
-                int x0 = Math.max(0, minC - 1);
-                int x1 = Math.min(cols - 1, maxC + 1);
-                int y0 = Math.max(0, minR - 1);
-                int y1 = Math.min(rows - 1, maxR + 1);
-                int total = 0;
-                int gr = 0;
-                for (int yy = y0; yy <= y1; yy++) {
-                    for (int xx = x0; xx <= x1; xx++) {
-                        if (xx >= minC && xx <= maxC && yy >= minR && yy <= maxR) continue;
-                        total++;
-                        if (green[yy][xx]) gr++;
-                    }
+                if (count >= MIN_CELLS && count <= MAX_CELLS && found.size() < 14) {
+                    found.add(new RectF(minC * s, minR * s, (maxC + 1) * s, (maxR + 1) * s));
                 }
-                if (total == 0 || gr * 2 < total) continue;
-                found.add(new RectF(minC * s, minR * s, (maxC + 1) * s, (maxR + 1) * s));
             }
         }
         return found;
-    }
-
-    private static List<RectF> pick(int c, List<RectF> red, List<RectF> blue, List<RectF> white) {
-        if (c == 0) return red;
-        if (c == 2) return blue;
-        return white;
     }
 
     private static float segDist(float px, float py, float ax, float ay, float bx, float by) {
@@ -442,239 +274,237 @@ public class RadarService extends Service {
         return (float) Math.sqrt(ex * ex + ey * ey);
     }
 
-    // علامة فوق كل زميل: آمن (0) أو خطر (1) لو الخصم ممكن يقطع الكورة
-    private List<float[]> analyze(List<RectF> enemy, List<RectF> friend, float[] ballPt) {
-        List<float[]> marks = new ArrayList<float[]>();
-        if (friend.isEmpty()) return marks;
+    private static float nearest(float[] ex, float[] ey, float px, float py, float cap) {
+        float best = cap;
+        for (int i = 0; i < ex.length; i++) {
+            float dx = ex[i] - px;
+            float dy = ey[i] - py;
+            float d = (float) Math.sqrt(dx * dx + dy * dy);
+            if (d < best) best = d;
+        }
+        return best;
+    }
+
+    private OverlayView.Model analyze(List<RectF> enemy, List<RectF> friend) {
+        OverlayView.Model m = new OverlayView.Model();
+        m.enemy = enemy;
+        m.friend = friend;
+        m.youLabel = YOU[lang];
+        m.spaceLabel = SPACE[lang];
+        m.runLabel = GO[lang];
+        m.shootLabel = WORD[lang][1];
+        aimX = 0;
+        aimY = 0;
+        if (friend.isEmpty()) return m;
 
         float W = w * SCALE;
         float H = h * SCALE;
-
-        float refX = W / 2;
-        float refY = H / 2;
-        if (ballPt != null) {
-            refX = ballPt[0];
-            refY = ballPt[1];
+        int ne = enemy.size();
+        float[] ex = new float[ne];
+        float[] ey = new float[ne];
+        for (int i = 0; i < ne; i++) {
+            ex[i] = enemy.get(i).centerX();
+            ey[i] = enemy.get(i).centerY();
         }
+
         int ci = 0;
         float bestD = Float.MAX_VALUE;
         for (int i = 0; i < friend.size(); i++) {
-            float dx = friend.get(i).centerX() - refX;
-            float dy = friend.get(i).centerY() - refY;
+            float dx = friend.get(i).centerX() - W / 2;
+            float dy = friend.get(i).centerY() - H / 2;
             float d = dx * dx + dy * dy;
             if (d < bestD) {
                 bestD = d;
                 ci = i;
             }
         }
-        float cx = friend.get(ci).centerX();
-        float cy = friend.get(ci).centerY();
+        RectF car = friend.get(ci);
+        m.carrier = car;
+        float cx = car.centerX();
+        float cy = car.centerY();
 
+        float lane = 0.06f * W;
+        float bestScore = -1e9f;
+        OverlayView.Pass bestPass = null;
         for (int i = 0; i < friend.size(); i++) {
             if (i == ci) continue;
-            RectF fr = friend.get(i);
-            float tx = fr.centerX();
-            float ty = fr.centerY();
+            float tx = friend.get(i).centerX();
+            float ty = friend.get(i).centerY();
             float ddx = tx - cx;
             float ddy = ty - cy;
             float len = (float) Math.sqrt(ddx * ddx + ddy * ddy);
-            if (len < 0.08f * W || len > MAX_PASS * W) continue;
-            boolean risky = false;
-            for (RectF e : enemy) {
-                float ex = e.centerX();
-                float ey = e.centerY();
-                if (segDist(ex, ey, cx, cy, tx, ty) < LANE_W * W) {
-                    risky = true;
-                    break;
-                }
-                float dx = ex - tx;
-                float dy = ey - ty;
-                if (Math.sqrt(dx * dx + dy * dy) < MARK_NEAR * W) {
-                    risky = true;
+            if (len < 0.08f * W) continue;
+            boolean blocked = false;
+            for (int j = 0; j < ne; j++) {
+                if (segDist(ex[j], ey[j], cx, cy, tx, ty) < lane) {
+                    blocked = true;
                     break;
                 }
             }
-            marks.add(new float[]{tx, fr.top - 8, risky ? 1 : 0});
+            if (blocked) continue;
+            float mark = nearest(ex, ey, tx, ty, 600f);
+            float score = mark + 0.4f * ddx * attackDir;
+            OverlayView.Pass p = new OverlayView.Pass();
+            p.x1 = cx;
+            p.y1 = cy;
+            p.x2 = tx;
+            p.y2 = ty;
+            m.passes.add(p);
+            if (score > bestScore) {
+                bestScore = score;
+                bestPass = p;
+            }
         }
-        return marks;
-    }
 
-    private float[] velocity() {
-        int n = hist.size();
-        if (n < 3) return null;
-        float[] a = hist.get(0);
-        float[] b = hist.get(n - 1);
-        float dt = b[2] - a[2];
-        if (dt <= 0) return null;
-        return new float[]{(b[0] - a[0]) / dt, (b[1] - a[1]) / dt};
-    }
+        float step = 0.16f * W;
+        float bestRun = -1e9f;
+        for (int k = 0; k < 8; k++) {
+            float ang = k * (float) Math.PI / 4f;
+            float dx = (float) Math.cos(ang);
+            float dy = (float) Math.sin(ang);
+            float px = cx + dx * step;
+            float py = cy + dy * step;
+            if (px < 0.04f * W || px > 0.96f * W || py < 0.1f * H || py > 0.95f * H) continue;
+            float clear = nearest(ex, ey, px, py, 500f);
+            if (clear < 0.07f * W) continue;
+            float score = clear + 0.35f * dx * step * attackDir;
+            if (score > bestRun) {
+                bestRun = score;
+                m.run = new float[]{cx, cy, px, py};
+            }
+        }
 
-    private float[] predictPath() {
-        float[] v = velocity();
-        if (v == null) return null;
-        float[] b = hist.get(hist.size() - 1);
-        float ex = v[0] * PREDICT_MS;
-        float ey = v[1] * PREDICT_MS;
-        float len = (float) Math.sqrt(ex * ex + ey * ey);
-        if (len < MIN_PATH * w) return null;
-        float x2 = Math.max(0, Math.min(w, b[0] + ex));
-        float y2 = Math.max(0, Math.min(h, b[1] + ey));
-        return new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE};
-    }
-
-    private float[] receiver() {
-        float[] v = velocity();
-        if (v == null || ball == null) return null;
-        float ex = v[0] * RECV_MS;
-        float ey = v[1] * RECV_MS;
-        float len = (float) Math.sqrt(ex * ex + ey * ey);
-        if (len < MIN_PATH * w) return null;
-        float bx = ball[0] * SCALE;
-        float by = ball[1] * SCALE;
-        float x2 = bx + ex * SCALE;
-        float y2 = by + ey * SCALE;
-        float W = w * SCALE;
-        float lane = 0.07f * W;
-        float carrier = 0.05f * W;
-        float best = lane;
-        float[] res = null;
-        for (int t = 0; t < 2; t++) {
-            List<RectF> list = t == 0 ? friendCache : enemyCache;
-            for (RectF r : list) {
-                float px = r.centerX();
-                float py = r.centerY();
-                float dball = (float) Math.sqrt((px - bx) * (px - bx) + (py - by) * (py - by));
-                if (dball < carrier) continue;
-                float d = segDist(px, py, bx, by, x2, y2);
-                if (d < best) {
-                    best = d;
-                    res = new float[]{px, r.top - 8, t};
+        float progress = attackDir > 0 ? cx / W : 1f - cx / W;
+        float nearE = nearest(ex, ey, cx, cy, 5000f);
+        boolean pressured = nearE < 0.11f * W;
+        int type;
+        if (progress > 0.74f && cy > 0.22f * H && cy < 0.78f * H) {
+            type = 2;
+            m.shoot = new float[]{cx, cy, attackDir > 0 ? W * 0.97f : W * 0.03f, H * 0.5f};
+        } else {
+            int xi = -1;
+            float xbest = -1e9f;
+            if (progress > 0.55f && (cy < 0.3f * H || cy > 0.7f * H)) {
+                for (int i = 0; i < friend.size(); i++) {
+                    if (i == ci) continue;
+                    float tx = friend.get(i).centerX();
+                    float ty = friend.get(i).centerY();
+                    float pr = attackDir > 0 ? tx / W : 1f - tx / W;
+                    if (pr < progress - 0.05f) continue;
+                    if (ty < 0.3f * H || ty > 0.7f * H) continue;
+                    float open = nearest(ex, ey, tx, ty, 600f);
+                    if (open > xbest) {
+                        xbest = open;
+                        xi = i;
+                    }
                 }
             }
+            if (xi >= 0) {
+                type = 3;
+                OverlayView.Pass cp = new OverlayView.Pass();
+                cp.x1 = cx;
+                cp.y1 = cy;
+                cp.x2 = friend.get(xi).centerX();
+                cp.y2 = friend.get(xi).centerY();
+                cp.best = true;
+                cp.label = WORD[lang][2];
+                m.passes.clear();
+                m.passes.add(cp);
+                bestPass = null;
+            } else {
+                boolean fwd = bestPass != null && (bestPass.x2 - cx) * attackDir > 0.05f * W;
+                if (bestPass != null && (pressured || fwd)) type = 1;
+                else if (m.run != null) type = 4;
+                else if (bestPass != null) type = 1;
+                else type = 5;
+            }
         }
-        return res;
-    }
+        if (bestPass != null) {
+            if (type == 1) {
+                bestPass.best = true;
+                bestPass.label = WORD[lang][0];
+            } else {
+                bestPass.best = false;
+            }
+        }
 
-    private void detectShot(long now) {
-        if (now < shotUntil) return;
-        if (ball == null || miss > 0 || hist.size() < 3) return;
-        float[] v = velocity();
-        if (v == null) return;
-        float spd = (float) Math.sqrt(v[0] * v[0] + v[1] * v[1]);
-        if (spd < SHOT_SPEED * w) return;
-        if (Math.abs(v[0]) < Math.abs(v[1]) * 0.5f) return;
+        if (type == 1 && bestPass != null) {
+            aimX = bestPass.x2 - cx;
+            aimY = bestPass.y2 - cy;
+        } else if (type == 2) {
+            aimX = attackDir;
+            aimY = 0;
+        } else if (type == 3 && !m.passes.isEmpty()) {
+            aimX = m.passes.get(0).x2 - cx;
+            aimY = m.passes.get(0).y2 - cy;
+        } else if (type == 4 && m.run != null) {
+            aimX = m.run[2] - cx;
+            aimY = m.run[3] - cy;
+        }
 
-        float W = w * SCALE;
-        float[] a = hist.get(0);
-        float ax = a[0] * SCALE;
-        float ay = a[1] * SCALE;
-        float best = 0.12f * W;
-        int team = -1;
-        for (int t = 0; t < 2; t++) {
-            List<RectF> list = t == 0 ? friendCache : enemyCache;
-            for (RectF r : list) {
-                float dx = r.centerX() - ax;
-                float dy = r.centerY() - ay;
-                float d = (float) Math.sqrt(dx * dx + dy * dy);
-                if (d < best) {
-                    best = d;
-                    team = t;
+        if (type != 4) m.run = null;
+        m.type = type;
+
+        List<float[]> cands = new ArrayList<float[]>();
+        for (int gx = 1; gx < 12; gx++) {
+            for (int gy = 1; gy < 6; gy++) {
+                float px = W * gx / 12f;
+                float py = H * (0.12f + 0.8f * gy / 6f);
+                float dxc = px - cx;
+                float dyc = py - cy;
+                float dc = (float) Math.sqrt(dxc * dxc + dyc * dyc);
+                if (dc < 0.1f * W || dc > 0.5f * W) continue;
+                float clear = nearest(ex, ey, px, py, 500f);
+                if (clear < 0.1f * W) continue;
+                float score = clear + 0.35f * dxc * attackDir;
+                cands.add(new float[]{px, py, score});
+            }
+        }
+        for (int pick = 0; pick < 3; pick++) {
+            int bi = -1;
+            float bs = -1e9f;
+            for (int i = 0; i < cands.size(); i++) {
+                float[] c = cands.get(i);
+                if (c[2] <= bs) continue;
+                boolean near = false;
+                for (PointF q : m.spaces) {
+                    float dx = q.x - c[0];
+                    float dy = q.y - c[1];
+                    if (Math.sqrt(dx * dx + dy * dy) < 0.12f * W) {
+                        near = true;
+                        break;
+                    }
                 }
+                if (near) continue;
+                bs = c[2];
+                bi = i;
             }
+            if (bi < 0) break;
+            m.spaces.add(new PointF(cands.get(bi)[0], cands.get(bi)[1]));
         }
-        if (team < 0) return;
-
-        boolean right = v[0] > 0;
-        boolean toTheirGoal = right == (attackDir > 0);
-        if (team == 0 && !toTheirGoal) return;
-        if (team == 1 && toTheirGoal) return;
-
-        float[] b = hist.get(hist.size() - 1);
-        float x2 = Math.max(0, Math.min(w, b[0] + v[0] * 700));
-        float y2 = Math.max(0, Math.min(h, b[1] + v[1] * 700));
-        shotPt = new float[]{b[0] * SCALE, b[1] * SCALE, x2 * SCALE, y2 * SCALE, team};
-        shotUntil = now + SHOT_MS;
+        return m;
     }
 
-    private void trackBall(ByteBuffer buf, int rs, int ps, long now) {
-        List<int[]> cs;
-        float cxp;
-        float cyp;
-        float lim;
-        boolean local = ball != null && miss < MISS_MAX;
-        if (local) {
-            cxp = ball[0];
-            cyp = ball[1];
-            float spd = 0;
-            float[] v = velocity();
-            if (v != null) {
-                float[] last = hist.get(hist.size() - 1);
-                float dt = now - last[2];
-                cxp = last[0] + v[0] * dt;
-                cyp = last[1] + v[1] * dt;
-                spd = (float) Math.sqrt(v[0] * v[0] + v[1] * v[1]) * LOOP_MS;
-            }
-            cxp = Math.max(0, Math.min(w, cxp));
-            cyp = Math.max(0, Math.min(h, cyp));
-            lim = 0.08f * w + spd * 3f + miss * 0.01f * w;
-            if (lim > 0.35f * w) lim = 0.35f * w;
-            int r = (int) lim;
-            cs = findBall(buf, rs, ps, (int) cxp - r, (int) cxp + r,
-                (int) cyp - r, (int) cyp + r);
-        } else {
-            cxp = w / 2f;
-            cyp = h / 2f;
-            lim = 0.45f * w;
-            cs = findBall(buf, rs, ps, 0, w, 0, h);
+    private void autoAct() {
+        if (!auto || curType == 0 || curType == 5) return;
+        AutoPlayService s = AutoPlayService.instance;
+        if (s == null) return;
+        float len = (float) Math.sqrt(aimX * aimX + aimY * aimY);
+        float dx = 0;
+        float dy = 0;
+        if (len > 1) {
+            dx = aimX / len;
+            dy = aimY / len;
         }
-        int[] chosen = null;
-        float bd = lim;
-        for (int[] c : cs) {
-            float dx = c[0] - cxp;
-            float dy = c[1] - cyp;
-            float d = (float) Math.sqrt(dx * dx + dy * dy);
-            if (d < bd) {
-                bd = d;
-                chosen = c;
-            }
+        float[] btn = null;
+        long now = System.currentTimeMillis();
+        if (now - lastAct > 900) {
+            if (curType == 1) btn = btnPass;
+            else if (curType == 2) btn = btnShoot;
+            else if (curType == 3) btn = btnLob;
+            if (btn != null) lastAct = now;
         }
-        if (chosen != null) {
-            ball = new float[]{chosen[0], chosen[1]};
-            miss = 0;
-            hist.add(new float[]{chosen[0], chosen[1], now});
-            if (hist.size() > 5) hist.remove(0);
-        } else if (local) {
-            miss++;
-            ball = new float[]{cxp, cyp};
-        } else {
-            ball = null;
-            hist.clear();
-        }
-        if (miss >= MISS_MAX) {
-            ball = null;
-            hist.clear();
-            miss = 0;
-        }
-    }
-
-    private void findTeams(ByteBuffer buf, int rs, int ps) {
-        boolean[][] green = computeGreen(buf, rs, ps);
-        List<RectF> red = findBlobs(buf, rs, ps, 0, green);
-        List<RectF> blue = findBlobs(buf, rs, ps, 2, green);
-        List<RectF> white = findBlobs(buf, rs, ps, 3, green);
-
-        friendCache = pick(myColor, red, blue, white);
-        int ec = -1;
-        int most = 0;
-        for (int c : COLORS) {
-            if (c == myColor) continue;
-            int n = pick(c, red, blue, white).size();
-            if (n > most) {
-                most = n;
-                ec = c;
-            }
-        }
-        enemyCache = ec >= 0 ? pick(ec, red, blue, white) : new ArrayList<RectF>();
+        s.play(joyX, joyY, dx, dy, btn);
     }
 
     private void check() {
@@ -682,64 +512,62 @@ public class RadarService extends Service {
         if (reader == null) return;
         Image img = reader.acquireLatestImage();
         if (img == null) return;
-        long now = System.currentTimeMillis();
-        float[] ballPt = null;
-        float[] pathPt = null;
-        float[] recvPt = null;
-        boolean heavy = false;
+        List<RectF> enemy = new ArrayList<RectF>();
+        List<RectF> friend = new ArrayList<RectF>();
         try {
             Image.Plane p = img.getPlanes()[0];
             ByteBuffer buf = p.getBuffer();
-            int rs = p.getRowStride();
-            int ps = p.getPixelStride();
-            if (now - lastLiveAt >= 150) {
-                lastLiveAt = now;
-                updateLive(sampleLuma(buf, rs, ps));
-            }
-            if (live) {
-                trackBall(buf, rs, ps, now);
-                if (ball != null) {
-                    ballPt = new float[]{ball[0] * SCALE, ball[1] * SCALE};
-                    pathPt = predictPath();
-                    recvPt = receiver();
-                    detectShot(now);
-                }
-                if (now >= heavyAt) {
-                    heavyAt = now + HEAVY_MS;
-                    findTeams(buf, rs, ps);
-                    heavy = true;
-                }
+            int rowStride = p.getRowStride();
+            int pixelStride = p.getPixelStride();
+            enemy = findBlobs(buf, rowStride, pixelStride, target);
+            if (friendColor >= 0 && friendColor != target) {
+                friend = findBlobs(buf, rowStride, pixelStride, friendColor);
             }
         } catch (Exception e) {
             // تجاهل
         } finally {
             img.close();
         }
-
-        OverlayView.Model model = new OverlayView.Model();
-        if (!live) {
-            shown = new ArrayList<float[]>();
-            marksUntil = 0;
-            shotPt = null;
-            shotUntil = 0;
-            ball = null;
-            hist.clear();
-        } else {
-            model.ball = ballPt;
-            model.path = pathPt;
-            model.recv = recvPt;
-            if (now < shotUntil) model.shot = shotPt;
-            if (heavy && !friendCache.isEmpty()) {
-                try {
-                    shown = analyze(enemyCache, friendCache, ballPt);
-                    marksUntil = now + HOLD_MS;
-                } catch (Exception e) {
-                    // تجاهل
-                }
-            }
-            if (now < marksUntil) model.marks = shown;
+        OverlayView.Model model;
+        try {
+            model = analyze(enemy, friend);
+        } catch (Exception e) {
+            aimX = 0;
+            aimY = 0;
+            model = new OverlayView.Model();
+            model.enemy = enemy;
+            model.friend = friend;
         }
+
+        if (model.type == pendingType) {
+            stable++;
+        } else {
+            pendingType = model.type;
+            stable = 1;
+        }
+        if (stable >= 2) curType = pendingType;
+        if (curType != 0) {
+            model.advice = BAN[lang][curType - 1];
+        } else {
+            model.advice = null;
+            lastSpokenType = 0;
+        }
+
+        long now = System.currentTimeMillis();
+        if (voice && ttsReady && tts != null && curType != 0
+                && now - lastSpeak > 1500
+                && (curType != lastSpokenType || now - lastSpeak > 5000)) {
+            lastSpeak = now;
+            lastSpokenType = curType;
+            tts.speak(WORD[lang][curType - 1], TextToSpeech.QUEUE_FLUSH, null, "radar");
+        }
+
         if (overlay != null) overlay.setModel(model);
+        try {
+            autoAct();
+        } catch (Exception e) {
+            // تجاهل
+        }
     }
 
     @Override
@@ -750,10 +578,15 @@ public class RadarService extends Service {
         } catch (Exception e) {
             // تجاهل
         }
+        if (tts != null) {
+            tts.stop();
+            tts.shutdown();
+            tts = null;
+        }
         if (display != null) display.release();
         if (reader != null) reader.close();
         if (projection != null) projection.stop();
         reader = null;
         super.onDestroy();
     }
-                           }
+            }
