@@ -43,10 +43,13 @@ public class RadarService extends Service {
     private static final long RECV_MS = 900;
     private static final float MIN_PATH = 0.03f;
     private static final int MISS_MAX = 12;
-    // الشوت: أقل سرعة للكورة (بكسل لكل ملي ثانية كنسبة من عرض الشاشة) عشان نعتبرها شوت
-    // لو الشوتات ما بتظهر نزّل الرقم، لو التمريرات بتطلع شوت زوّده
     private static final float SHOT_SPEED = 0.0010f;
     private static final long SHOT_MS = 1200;
+    // الأمان: عرض ممر التمريرة، وأقرب مسافة للخصم من الزميل (كنسبة من عرض الشاشة)
+    // لو X بتظهر كتير زوّد الأرقام، لو ما بتظهر وانت بتتقطع منك الكورة نزّلها
+    private static final float LANE_W = 0.05f;
+    private static final float MARK_NEAR = 0.07f;
+    private static final float MAX_PASS = 0.5f;
 
     private MediaProjection projection;
     private ImageReader reader;
@@ -71,7 +74,7 @@ public class RadarService extends Service {
     private float[] ball = null;
     private List<float[]> hist = new ArrayList<float[]>();
     private int miss = 0;
-    private int myColor = -1;
+    private int myColor = 2;
     private List<RectF> enemyCache = new ArrayList<RectF>();
     private List<RectF> friendCache = new ArrayList<RectF>();
     private float[] shotPt = null;
@@ -96,6 +99,7 @@ public class RadarService extends Service {
             return START_NOT_STICKY;
         }
         attackDir = intent.getIntExtra("dir", 1);
+        myColor = intent.getIntExtra("friend", 2);
         int code = intent.getIntExtra("code", 0);
         Intent data = intent.getParcelableExtra("data");
 
@@ -196,17 +200,13 @@ public class RadarService extends Service {
         return g > 70 && g > r + 12 && g > b + 12;
     }
 
-    // kind 0 = أبيض (الكورة)، kind 1 = سماوي (علامة اللاعب اللي بتتحكم فيه)
-    private boolean pix(ByteBuffer buf, int o, int kind) {
+    private boolean pix(ByteBuffer buf, int o) {
         int r = buf.get(o) & 0xff;
         int g = buf.get(o + 1) & 0xff;
         int b = buf.get(o + 2) & 0xff;
-        if (kind == 0) {
-            int mx = Math.max(r, Math.max(g, b));
-            int mn = Math.min(r, Math.min(g, b));
-            return mn > 195 && mx - mn < 40;
-        }
-        return r < 120 && g > 150 && b > 150 && Math.abs(g - b) < 60;
+        int mx = Math.max(r, Math.max(g, b));
+        int mn = Math.min(r, Math.min(g, b));
+        return mn > 195 && mx - mn < 40;
     }
 
     private boolean ringGrass(ByteBuffer buf, int rs, int ps,
@@ -224,8 +224,8 @@ public class RadarService extends Service {
         return g >= need;
     }
 
-    private List<int[]> findSmall(ByteBuffer buf, int rs, int ps, int kind,
-                                  int wx0, int wx1, int wy0, int wy1) {
+    private List<int[]> findBall(ByteBuffer buf, int rs, int ps,
+                                 int wx0, int wx1, int wy0, int wy1) {
         List<int[]> out = new ArrayList<int[]>();
         int x0 = Math.max(0, wx0);
         int x1 = Math.min(w, wx1);
@@ -239,7 +239,7 @@ public class RadarService extends Service {
             for (int x = x0; x < x1; x++) {
                 int idx = y * w + x;
                 if (seenPx[idx]) continue;
-                if (!pix(buf, y * rs + x * ps, kind)) continue;
+                if (!pix(buf, y * rs + x * ps)) continue;
                 int sp = 0;
                 stk[sp++] = idx;
                 seenPx[idx] = true;
@@ -259,24 +259,20 @@ public class RadarService extends Service {
                         if (ny < y0 || ny >= y1 || nx < x0 || nx >= x1) continue;
                         int ni = ny * w + nx;
                         if (seenPx[ni]) continue;
-                        if (!pix(buf, ny * rs + nx * ps, kind)) continue;
+                        if (!pix(buf, ny * rs + nx * ps)) continue;
                         seenPx[ni] = true;
                         stk[sp++] = ni;
                     }
                 }
                 int bw = maxx - minx + 1;
                 int bh = maxy - miny + 1;
-                int maxS = kind == 0 ? 14 : 24;
-                int maxC = kind == 0 ? 100 : 220;
-                if (cnt < 3 || cnt > maxC || bw > maxS || bh > maxS) continue;
-                if (kind == 0) {
-                    if (cnt * 10 < bw * bh * 5) continue;
-                    if (bw > 2 * bh || bh > 2 * bw) continue;
-                }
+                if (cnt < 3 || cnt > 100 || bw > 14 || bh > 14) continue;
+                if (cnt * 10 < bw * bh * 5) continue;
+                if (bw > 2 * bh || bh > 2 * bw) continue;
                 float fx = (minx + maxx) / 2f / w;
                 float fy = (miny + maxy) / 2f / h;
                 if (inUi(fx, fy)) continue;
-                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, kind == 0 ? 4 : 2)) continue;
+                if (!ringGrass(buf, rs, ps, minx, miny, maxx, maxy, 4)) continue;
                 if (out.size() < 30) {
                     out.add(new int[]{(minx + maxx) / 2, (miny + maxy) / 2});
                 }
@@ -350,6 +346,7 @@ public class RadarService extends Service {
         return false;
     }
 
+    // لاعبين بس: شكل واقف ومليان بحجم لاعب. الخطوط الرفيعة والطويلة بتترفض.
     private List<RectF> findBlobs(ByteBuffer buf, int rowStride, int pixelStride,
                                   int color, boolean[][] green) {
         List<RectF> found = new ArrayList<RectF>();
@@ -398,6 +395,9 @@ public class RadarService extends Service {
                 int bw = maxC - minC + 1;
                 int bh = maxR - minR + 1;
                 if (count < MIN_CELLS || bw > MAX_W_CELLS || bh > MAX_H_CELLS) continue;
+                // شكل اللاعب: مش أعرض من ضعف طوله، ومليان (مش خط)
+                if (bw > bh * 2) continue;
+                if (count * 100 < bw * bh * 40) continue;
                 if (found.size() >= 14) continue;
                 float fx = (minC + maxC + 1) / 2f / cols;
                 float fy = (minR + maxR + 1) / 2f / rows;
@@ -442,31 +442,13 @@ public class RadarService extends Service {
         return (float) Math.sqrt(ex * ex + ey * ey);
     }
 
-    private static float nearest(float[] ex, float[] ey, float px, float py, float cap) {
-        float best = cap;
-        for (int i = 0; i < ex.length; i++) {
-            float dx = ex[i] - px;
-            float dy = ey[i] - py;
-            float d = (float) Math.sqrt(dx * dx + dy * dy);
-            if (d < best) best = d;
-        }
-        return best;
-    }
-
-    // علامة التمرير: أحسن زميل مفتوح
+    // علامة فوق كل زميل: آمن (0) أو خطر (1) لو الخصم ممكن يقطع الكورة
     private List<float[]> analyze(List<RectF> enemy, List<RectF> friend, float[] ballPt) {
         List<float[]> marks = new ArrayList<float[]>();
         if (friend.isEmpty()) return marks;
 
         float W = w * SCALE;
         float H = h * SCALE;
-        int ne = enemy.size();
-        float[] ex = new float[ne];
-        float[] ey = new float[ne];
-        for (int i = 0; i < ne; i++) {
-            ex[i] = enemy.get(i).centerX();
-            ey[i] = enemy.get(i).centerY();
-        }
 
         float refX = W / 2;
         float refY = H / 2;
@@ -488,9 +470,6 @@ public class RadarService extends Service {
         float cx = friend.get(ci).centerX();
         float cy = friend.get(ci).centerY();
 
-        float lane = 0.06f * W;
-        float bestScore = -1e9f;
-        float[] bestMate = null;
         for (int i = 0; i < friend.size(); i++) {
             if (i == ci) continue;
             RectF fr = friend.get(i);
@@ -499,24 +478,24 @@ public class RadarService extends Service {
             float ddx = tx - cx;
             float ddy = ty - cy;
             float len = (float) Math.sqrt(ddx * ddx + ddy * ddy);
-            if (len < 0.08f * W) continue;
-            float open = nearest(ex, ey, tx, ty, 600f);
-            if (open < 0.07f * W) continue;
-            boolean blocked = false;
-            for (int j = 0; j < ne; j++) {
-                if (segDist(ex[j], ey[j], cx, cy, tx, ty) < lane) {
-                    blocked = true;
+            if (len < 0.08f * W || len > MAX_PASS * W) continue;
+            boolean risky = false;
+            for (RectF e : enemy) {
+                float ex = e.centerX();
+                float ey = e.centerY();
+                if (segDist(ex, ey, cx, cy, tx, ty) < LANE_W * W) {
+                    risky = true;
+                    break;
+                }
+                float dx = ex - tx;
+                float dy = ey - ty;
+                if (Math.sqrt(dx * dx + dy * dy) < MARK_NEAR * W) {
+                    risky = true;
                     break;
                 }
             }
-            if (blocked) continue;
-            float score = open + 0.4f * ddx * attackDir;
-            if (score > bestScore) {
-                bestScore = score;
-                bestMate = new float[]{tx, fr.top - 8, 0};
-            }
+            marks.add(new float[]{tx, fr.top - 8, risky ? 1 : 0});
         }
-        if (bestMate != null) marks.add(bestMate);
         return marks;
     }
 
@@ -576,8 +555,6 @@ public class RadarService extends Service {
         return res;
     }
 
-    // شوت حقيقي: الكورة سريعة جداً، بدت من قرب لاعب، وبتتجه ناحية مرمى
-    // لاعبك: ناحية مرمى الخصم. لاعب الخصم: ناحية مرماك.
     private void detectShot(long now) {
         if (now < shotUntil) return;
         if (ball == null || miss > 0 || hist.size() < 3) return;
@@ -642,13 +619,13 @@ public class RadarService extends Service {
             lim = 0.08f * w + spd * 3f + miss * 0.01f * w;
             if (lim > 0.35f * w) lim = 0.35f * w;
             int r = (int) lim;
-            cs = findSmall(buf, rs, ps, 0, (int) cxp - r, (int) cxp + r,
+            cs = findBall(buf, rs, ps, (int) cxp - r, (int) cxp + r,
                 (int) cyp - r, (int) cyp + r);
         } else {
             cxp = w / 2f;
             cyp = h / 2f;
             lim = 0.45f * w;
-            cs = findSmall(buf, rs, ps, 0, 0, w, 0, h);
+            cs = findBall(buf, rs, ps, 0, w, 0, h);
         }
         int[] chosen = null;
         float bd = lim;
@@ -686,41 +663,18 @@ public class RadarService extends Service {
         List<RectF> blue = findBlobs(buf, rs, ps, 2, green);
         List<RectF> white = findBlobs(buf, rs, ps, 3, green);
 
-        List<int[]> tris = findSmall(buf, rs, ps, 1, 0, w, 0, h);
-        if (!tris.isEmpty()) {
-            float tx = tris.get(0)[0] * SCALE;
-            float ty = tris.get(0)[1] * SCALE;
-            float bd = 0.15f * w * SCALE;
-            int bc = -1;
-            for (int c : COLORS) {
-                for (RectF r : pick(c, red, blue, white)) {
-                    if (r.centerY() < ty) continue;
-                    float dx = r.centerX() - tx;
-                    float dy = r.centerY() - ty;
-                    float d = (float) Math.sqrt(dx * dx + dy * dy);
-                    if (d < bd) {
-                        bd = d;
-                        bc = c;
-                    }
-                }
+        friendCache = pick(myColor, red, blue, white);
+        int ec = -1;
+        int most = 0;
+        for (int c : COLORS) {
+            if (c == myColor) continue;
+            int n = pick(c, red, blue, white).size();
+            if (n > most) {
+                most = n;
+                ec = c;
             }
-            if (bc >= 0) myColor = bc;
         }
-
-        if (myColor >= 0) {
-            friendCache = pick(myColor, red, blue, white);
-            int ec = -1;
-            int most = 0;
-            for (int c : COLORS) {
-                if (c == myColor) continue;
-                int n = pick(c, red, blue, white).size();
-                if (n > most) {
-                    most = n;
-                    ec = c;
-                }
-            }
-            enemyCache = ec >= 0 ? pick(ec, red, blue, white) : new ArrayList<RectF>();
-        }
+        enemyCache = ec >= 0 ? pick(ec, red, blue, white) : new ArrayList<RectF>();
     }
 
     private void check() {
@@ -777,11 +731,8 @@ public class RadarService extends Service {
             if (now < shotUntil) model.shot = shotPt;
             if (heavy && !friendCache.isEmpty()) {
                 try {
-                    List<float[]> fresh = analyze(enemyCache, friendCache, ballPt);
-                    if (!fresh.isEmpty()) {
-                        shown = fresh;
-                        marksUntil = now + HOLD_MS;
-                    }
+                    shown = analyze(enemyCache, friendCache, ballPt);
+                    marksUntil = now + HOLD_MS;
                 } catch (Exception e) {
                     // تجاهل
                 }
@@ -805,4 +756,4 @@ public class RadarService extends Service {
         reader = null;
         super.onDestroy();
     }
-                                        }
+                           }
