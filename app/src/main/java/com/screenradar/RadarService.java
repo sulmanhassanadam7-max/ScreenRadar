@@ -527,4 +527,4 @@ public class RadarService extends Service {
         reader = null;
         super.onDestroy();
     }
-                    }
+                }
