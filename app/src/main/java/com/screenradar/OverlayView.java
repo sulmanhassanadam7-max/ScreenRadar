@@ -3,74 +3,102 @@ package com.screenradar;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PointF;
+import android.graphics.RectF;
 import android.view.View;
 import java.util.ArrayList;
 import java.util.List;
 
 public class OverlayView extends View {
 
+    public static class Pass {
+        public float x1, y1, x2, y2;
+        public boolean best;
+        public String label;
+    }
+
     public static class Model {
-        // علامات الزملاء: x, y, النوع (0 = تمريرة آمنة، 1 = خطر)
-        public List<float[]> marks = new ArrayList<float[]>();
-        public float[] ball;
-        public float[] path;
-        // المستلم المتوقع: x, y, النوع (0 = لاعبك، 1 = الخصم، ما بيترسم)
-        public float[] recv;
-        // الشوت: x1, y1, x2, y2, الفريق (0 = شوتك، 1 = شوت الخصم)
-        public float[] shot;
+        public List<RectF> enemy = new ArrayList<RectF>();
+        public List<RectF> friend = new ArrayList<RectF>();
+        public RectF carrier;
+        public List<Pass> passes = new ArrayList<Pass>();
+        public List<PointF> spaces = new ArrayList<PointF>();
+        public float[] run;
+        public float[] shoot;
+        public int type = 0;
+        public String advice;
+        public String youLabel = "";
+        public String spaceLabel = "";
+        public String runLabel = "";
+        public String shootLabel = "";
     }
 
     private volatile Model model;
-    private final Paint safe = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint recvPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint danger = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint dangerEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint head = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shootMine = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shootEnemy = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint enemyBox = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint friendBox = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint carrierBox = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bestPass = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint thinPass = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint runPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint spacePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textY = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textM = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint textB = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint bannerBg = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     public OverlayView(Context c) {
         super(c);
-        int magenta = Color.rgb(255, 0, 255);
         int yellow = Color.rgb(255, 255, 0);
-        int red = Color.rgb(255, 40, 40);
         int cyan = Color.rgb(0, 255, 255);
-        safe.setStyle(Paint.Style.FILL);
-        safe.setColor(yellow);
-        recvPaint.setStyle(Paint.Style.FILL);
-        recvPaint.setColor(cyan);
-        edge.setStyle(Paint.Style.STROKE);
-        edge.setStrokeWidth(4);
-        edge.setColor(Color.BLACK);
-        danger.setStyle(Paint.Style.STROKE);
-        danger.setStrokeWidth(10);
-        danger.setStrokeCap(Paint.Cap.ROUND);
-        danger.setColor(red);
-        dangerEdge.setStyle(Paint.Style.STROKE);
-        dangerEdge.setStrokeWidth(17);
-        dangerEdge.setStrokeCap(Paint.Cap.ROUND);
-        dangerEdge.setColor(Color.BLACK);
-        ring.setStyle(Paint.Style.STROKE);
-        ring.setStrokeWidth(5);
-        ring.setColor(magenta);
-        line.setStyle(Paint.Style.STROKE);
-        line.setStrokeWidth(5);
-        line.setColor(magenta);
-        line.setPathEffect(new DashPathEffect(new float[]{18, 14}, 0));
-        head.setStyle(Paint.Style.FILL);
-        head.setColor(magenta);
-        shootMine.setStyle(Paint.Style.FILL_AND_STROKE);
-        shootMine.setStrokeWidth(14);
-        shootMine.setColor(yellow);
-        shootEnemy.setStyle(Paint.Style.FILL_AND_STROKE);
-        shootEnemy.setStrokeWidth(14);
-        shootEnemy.setColor(magenta);
+        int magenta = Color.rgb(255, 0, 255);
+
+        enemyBox.setStyle(Paint.Style.STROKE);
+        enemyBox.setStrokeWidth(4);
+        enemyBox.setColor(yellow);
+
+        friendBox.setStyle(Paint.Style.STROKE);
+        friendBox.setStrokeWidth(3);
+        friendBox.setColor(cyan);
+
+        carrierBox.setStyle(Paint.Style.STROKE);
+        carrierBox.setStrokeWidth(8);
+        carrierBox.setColor(cyan);
+
+        bestPass.setStyle(Paint.Style.FILL_AND_STROKE);
+        bestPass.setStrokeWidth(10);
+        bestPass.setColor(yellow);
+
+        thinPass.setStyle(Paint.Style.FILL_AND_STROKE);
+        thinPass.setStrokeWidth(4);
+        thinPass.setColor(magenta);
+
+        runPaint.setStyle(Paint.Style.FILL_AND_STROKE);
+        runPaint.setStrokeWidth(12);
+        runPaint.setColor(magenta);
+
+        spacePaint.setStyle(Paint.Style.STROKE);
+        spacePaint.setStrokeWidth(6);
+        spacePaint.setColor(magenta);
+
+        textY.setColor(yellow);
+        textY.setTextSize(38);
+        textY.setFakeBoldText(true);
+        textY.setTextAlign(Paint.Align.CENTER);
+
+        textM.setColor(magenta);
+        textM.setTextSize(38);
+        textM.setFakeBoldText(true);
+        textM.setTextAlign(Paint.Align.CENTER);
+
+        textB.setColor(yellow);
+        textB.setTextSize(60);
+        textB.setFakeBoldText(true);
+        textB.setTextAlign(Paint.Align.CENTER);
+
+        bannerBg.setStyle(Paint.Style.FILL);
+        bannerBg.setColor(Color.argb(210, 0, 0, 0));
     }
 
     public void setModel(Model m) {
@@ -78,57 +106,62 @@ public class OverlayView extends View {
         postInvalidate();
     }
 
-    private void arrowHead(Canvas c, float x1, float y1, float x2, float y2, float hl, Paint p) {
+    private void drawArrow(Canvas c, float x1, float y1, float x2, float y2, Paint p) {
+        c.drawLine(x1, y1, x2, y2, p);
         float ang = (float) Math.atan2(y2 - y1, x2 - x1);
-        Path hp = new Path();
-        hp.moveTo(x2, y2);
-        hp.lineTo(x2 - hl * (float) Math.cos(ang - 0.45f),
-                  y2 - hl * (float) Math.sin(ang - 0.45f));
-        hp.lineTo(x2 - hl * (float) Math.cos(ang + 0.45f),
-                  y2 - hl * (float) Math.sin(ang + 0.45f));
-        hp.close();
-        c.drawPath(hp, p);
-    }
-
-    private void triangle(Canvas c, float x, float y, Paint fill) {
+        float hl = 40 + p.getStrokeWidth() * 1.5f;
         Path path = new Path();
-        path.moveTo(x, y);
-        path.lineTo(x - 24, y - 48);
-        path.lineTo(x + 24, y - 48);
+        path.moveTo(x2, y2);
+        path.lineTo(x2 - hl * (float) Math.cos(ang - 0.45f),
+                    y2 - hl * (float) Math.sin(ang - 0.45f));
+        path.lineTo(x2 - hl * (float) Math.cos(ang + 0.45f),
+                    y2 - hl * (float) Math.sin(ang + 0.45f));
         path.close();
-        c.drawPath(path, fill);
-        c.drawPath(path, edge);
-    }
-
-    private void cross(Canvas c, float x, float y) {
-        float cy = y - 30;
-        c.drawLine(x - 20, cy - 20, x + 20, cy + 20, dangerEdge);
-        c.drawLine(x - 20, cy + 20, x + 20, cy - 20, dangerEdge);
-        c.drawLine(x - 20, cy - 20, x + 20, cy + 20, danger);
-        c.drawLine(x - 20, cy + 20, x + 20, cy - 20, danger);
+        c.drawPath(path, p);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         Model m = model;
         if (m == null) return;
-        if (m.ball != null) canvas.drawCircle(m.ball[0], m.ball[1], 30, ring);
-        if (m.path != null) {
-            float x1 = m.path[0], y1 = m.path[1], x2 = m.path[2], y2 = m.path[3];
-            canvas.drawLine(x1, y1, x2, y2, line);
-            arrowHead(canvas, x1, y1, x2, y2, 36, head);
+        for (RectF r : m.friend) canvas.drawRect(r, friendBox);
+        for (RectF r : m.enemy) canvas.drawRect(r, enemyBox);
+        if (m.carrier != null) {
+            canvas.drawRect(m.carrier, carrierBox);
+            canvas.drawText(m.youLabel, m.carrier.centerX(), m.carrier.top - 12, textY);
         }
-        for (float[] p : m.marks) {
-            if (p[2] < 0.5f) triangle(canvas, p[0], p[1], safe);
-            else cross(canvas, p[0], p[1]);
+        for (Pass p : m.passes) {
+            if (!p.best) drawArrow(canvas, p.x1, p.y1, p.x2, p.y2, thinPass);
         }
-        if (m.recv != null && m.recv[2] < 0.5f) {
-            triangle(canvas, m.recv[0], m.recv[1] - 56, recvPaint);
+        for (Pass p : m.passes) {
+            if (p.best) {
+                drawArrow(canvas, p.x1, p.y1, p.x2, p.y2, bestPass);
+                if (p.label != null) canvas.drawText(p.label, p.x2, p.y2 - 60, textY);
+            }
         }
-        if (m.shot != null) {
-            Paint sp = m.shot[4] < 0.5f ? shootMine : shootEnemy;
-            canvas.drawLine(m.shot[0], m.shot[1], m.shot[2], m.shot[3], sp);
-            arrowHead(canvas, m.shot[0], m.shot[1], m.shot[2], m.shot[3], 70, sp);
+        if (m.shoot != null) {
+            drawArrow(canvas, m.shoot[0], m.shoot[1], m.shoot[2], m.shoot[3], bestPass);
+            canvas.drawText(m.shootLabel, (m.shoot[0] + m.shoot[2]) / 2f,
+                m.shoot[1] - 70, textY);
+        }
+        for (PointF s : m.spaces) {
+            canvas.drawCircle(s.x, s.y, 44, spacePaint);
+            canvas.drawText(m.spaceLabel, s.x, s.y - 58, textM);
+        }
+        if (m.run != null) {
+            drawArrow(canvas, m.run[0], m.run[1], m.run[2], m.run[3], runPaint);
+            canvas.drawText(m.runLabel, m.run[2], m.run[3] - 50, textM);
+        }
+        if (m.advice != null) {
+            float bh = getHeight() * 0.1f;
+            canvas.drawRect(0, 0, getWidth(), bh, bannerBg);
+            float ts = 60;
+            textB.setTextSize(ts);
+            while (textB.measureText(m.advice) > getWidth() * 0.94f && ts > 24) {
+                ts -= 2;
+                textB.setTextSize(ts);
+            }
+            canvas.drawText(m.advice, getWidth() / 2f, bh / 2f + ts / 3f, textB);
         }
     }
 }
