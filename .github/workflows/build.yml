@@ -17,7 +17,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
-      - run: gradle assembleDebug
+      - name: Build
+        run: |
+          set +e
+          gradle assembleDebug --console=plain > build.log 2>&1
+          code=$?
+          if [ $code -ne 0 ]; then
+            msg=$(grep -E -A2 "error:" build.log | head -12 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Compile error::$msg"
+            grep -n -E -A2 "error:" build.log | head -40
+          fi
+          exit $code
       - uses: actions/upload-artifact@v4
         with:
           name: ScreenRadar
